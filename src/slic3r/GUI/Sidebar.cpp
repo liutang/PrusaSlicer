@@ -601,6 +601,10 @@ Sidebar::Sidebar(Plater *parent)
 
         renumber_virtual_extruders(*m_plater, static_cast<unsigned int>(m_combos_filament.size()));
 
+        // Mixed color sublayer is enabled only while the project has a blend.
+        if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT); print_tab != nullptr)
+            print_tab->toggle_options();
+
         for (size_t obj_idx = 0; obj_idx < model.objects.size(); ++obj_idx)
             m_object_list->update_info_items(obj_idx);
 

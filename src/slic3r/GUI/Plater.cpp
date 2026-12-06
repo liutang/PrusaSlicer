@@ -1554,6 +1554,10 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                 apply_full_spectrum_physical_colors(fs_config.physical_colors, q, this->sidebar);
             }
 
+            // Mixed color sublayer is enabled only while the project has a blend.
+            if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT); print_tab != nullptr)
+                print_tab->toggle_options();
+
             if (!in_temp)
                 wxGetApp().app_config->update_config_dir(path.parent_path().string());
         }

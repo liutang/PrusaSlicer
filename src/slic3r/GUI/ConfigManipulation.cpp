@@ -6,6 +6,7 @@
 #include "ConfigManipulation.hpp"
 #include "I18N.hpp"
 #include "GUI_App.hpp"
+#include "Plater.hpp"
 #include "format.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/PresetBundle.hpp"
@@ -282,6 +283,16 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
 
 void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig* config)
 {
+    // Mixed color sublayer only does something for Full Spectrum blends on a multi-extruder printer.
+    // The per-object settings use this function too; they do not carry this print-wide option.
+    if (config->has("mixed_color_sublayer")) {
+        const ConfigOptionFloats *nozzles = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter");
+        const bool multi_extruder = nozzles != nullptr && nozzles->values.size() > 1;
+        const bool has_blend      = wxGetApp().plater() != nullptr
+            && FullSpectrum::has_blend_virtual_extruder(wxGetApp().plater()->model().get_virtual_extruders());
+        toggle_field("mixed_color_sublayer", multi_extruder && has_blend);
+    }
+
     bool have_perimeters = config->opt_int("perimeters") > 0;
     for (auto el : { "extra_perimeters","extra_perimeters_on_overhangs", "thin_walls", "overhangs",
                     "seam_position","staggered_inner_seams", "external_perimeters_first", "external_perimeter_extrusion_width",

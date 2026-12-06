@@ -225,6 +225,8 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             // In Spiral Vase mode, holes are closed and only the largest area contour is kept at each layer.
             // Therefore toggling the Spiral Vase on / off requires complete reslicing.
             || opt_key == "spiral_vase"
+            // Mixed color sublayer changes how blend regions are resolved while slicing.
+            || opt_key == "mixed_color_sublayer"
             || opt_key == "filament_shrinkage_compensation_xy"
             || opt_key == "filament_shrinkage_compensation_z"
             || opt_key == "prefer_clockwise_movements") {
@@ -476,6 +478,19 @@ std::string Print::validate(std::vector<std::string>* warnings) const
 
         if (!this->has_same_shrinkage_compensations())
             warnings->emplace_back("_FILAMENT_SHRINKAGE_DIFFER");
+
+        // Mixed color sublayer: settings that it does not combine well with. These are warnings, not errors.
+        if (m_config.mixed_color_sublayer && FullSpectrum::has_blend_virtual_extruder(m_virtual_extruders)) {
+            if (m_config.wipe_tower)
+                warnings->emplace_back(_u8L("Mixed color sublayer adds a toolchange for every component of a blend on every layer. "
+                                            "With the wipe tower on, expect much more purge material and a longer print."));
+            if (m_config.complete_objects)
+                warnings->emplace_back(_u8L("Mixed color sublayer with sequential printing (\"complete_objects\") is untested. "
+                                            "Check the preview before printing."));
+            if (FullSpectrum::has_gradient_virtual_extruder(m_virtual_extruders))
+                warnings->emplace_back(_u8L("Mixed color sublayer applies to blends only. "
+                                            "Gradients in this project still alternate whole layers."));
+        }
     }
 
     if (m_objects.empty())

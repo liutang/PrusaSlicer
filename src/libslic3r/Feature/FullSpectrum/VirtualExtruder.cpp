@@ -46,6 +46,22 @@ constexpr size_t GRADIENT_MIN_LAYERS_PER_BAND = 10;
 constexpr size_t GRADIENT_MAX_BANDS           = 11;
 constexpr double GRADIENT_RATIO_STEP          = 0.10;
 
+bool has_blend_virtual_extruder(const VirtualExtruders& virtual_extruders)
+{
+    for (const VirtualExtruder &virtual_extruder : virtual_extruders)
+        if (virtual_extruder.type() == VirtualExtruder::Type::Blend)
+            return true;
+    return false;
+}
+
+bool has_gradient_virtual_extruder(const VirtualExtruders& virtual_extruders)
+{
+    for (const VirtualExtruder &virtual_extruder : virtual_extruders)
+        if (virtual_extruder.type() == VirtualExtruder::Type::Gradient)
+            return true;
+    return false;
+}
+
 bool is_virtual_extruder(unsigned int extruder_id_1based, const VirtualExtruders& virtual_extruders)
 {
     for (const VirtualExtruder &virtual_extruder : virtual_extruders) {

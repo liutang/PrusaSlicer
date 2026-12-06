@@ -176,6 +176,18 @@ bool
 is_virtual_extruder(unsigned int extruder_id_1based, const VirtualExtruders& virtual_extruders);
 
 /**
+ * @brief Check whether any virtual extruder is a blend (not a gradient).
+ *
+ * Mixed color sublayer splitting applies to blends only.
+ */
+bool has_blend_virtual_extruder(const VirtualExtruders& virtual_extruders);
+
+/**
+ * @brief Check whether any virtual extruder is a gradient.
+ */
+bool has_gradient_virtual_extruder(const VirtualExtruders& virtual_extruders);
+
+/**
  * @brief Detect contiguous Z ranges where layers have content.
  *
  * Scans layer_has_content for runs of true values and returns their

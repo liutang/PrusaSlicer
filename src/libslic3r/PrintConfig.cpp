@@ -3186,6 +3186,15 @@ void PrintConfigDef::init_fff_params()
     def->shortcut.push_back("bottom_solid_min_thickness");
     def->min = 0;
 
+    def = this->add("mixed_color_sublayer", coBool);
+    def->label = L("Mixed color sublayer");
+    def->tooltip = L("Split layers that use a mixed filament (a Full Spectrum blend) into thin sublayers, "
+                     "one per component, instead of alternating whole layers. Each component prints a share "
+                     "of the layer height that matches its ratio, with the highest-numbered extruder on top. "
+                     "Has no effect on gradients or on the first layer.");
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("spiral_vase", coBool);
     def->label = L("Spiral vase");
     def->tooltip = L("This feature will raise Z gradually while printing a single-walled object "
