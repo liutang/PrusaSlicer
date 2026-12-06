@@ -338,15 +338,18 @@ unsigned translate_support_extruder(
     // 1 based extruder, which shall not print the "don't care" material if another one is available. Zero if there is none.
     const int avoided_extruder = 0,
     // 0 based extruders of the supported object.
-    const std::vector<unsigned int> &object_extruders = {}
+    const std::vector<unsigned int> &object_extruders = {},
+    // Filament types per extruder; empty to always keep the support on one extruder.
+    const ConfigOptionStrings *filament_types = nullptr
 ) {
     if (configured_extruder > 0)
         return configured_extruder - 1;
 
     // Some support will be printed with "don't care" material, preferably non-soluble, by an extruder printing at this
-    // layer anyway. It is the same one at every layer where possible, so that the support doesn't alternate between
-    // filaments, which may not stick to each other: the extruder of the supported object if it is printed with one only,
-    // otherwise the first one by number, not the first one in the order of the layer, which changes from layer to layer.
+    // layer anyway, so it never adds a tool change. Where the filaments may not stick to each other, it is the same one
+    // at every layer where possible: the extruder of the supported object if it is printed with one only, otherwise the
+    // first one by number, not the first one in the order of the layer, which changes from layer to layer. Where all the
+    // candidate filaments are of the same type, the support is printed by the extruder loaded when the layer starts.
     auto on_layer = [&layer_tools](unsigned int extruder_id) {
         return std::find(layer_tools.extruders.begin(), layer_tools.extruders.end(), extruder_id) != layer_tools.extruders.end();
     };
@@ -364,6 +367,14 @@ unsigned translate_support_extruder(
     };
     if (object_extruders.size() == 1 && usable(object_extruders.front()) && on_layer(object_extruders.front()))
         return object_extruders.front();
+    if (filament_types != nullptr && layer_tools.loaded_extruder >= 0) {
+        const auto loaded = unsigned(layer_tools.loaded_extruder);
+        auto same_type = [&](unsigned int extruder_id) { return filament_types->get_at(extruder_id) == filament_types->get_at(loaded); };
+        if (on_layer(loaded) && usable(loaded) &&
+            std::all_of(layer_tools.extruders.begin(), layer_tools.extruders.end(),
+                        [&](unsigned int extruder_id) { return ! usable(extruder_id) || same_type(extruder_id); }))
+            return loaded;
+    }
     if (std::optional<unsigned int> extruder_id = first_by_number(usable))
         return *extruder_id;
     std::optional<unsigned int> nonsoluble = first_by_number([&is_soluable](unsigned int extruder_id) { return ! is_soluable.get_at(extruder_id); });
@@ -494,9 +505,9 @@ std::vector<NormalExtrusions> get_normal_extrusions(
                 extruder_id,
                 layers[instance.object_layer_to_print_id],
                 translate_support_extruder(instance.print_object.config().support_material_extruder.value, layer_tools, print.config().filament_soluble,
-                    instance.print_object.config().support_material_interface_extruder.value, object_extruders),
+                    instance.print_object.config().support_material_interface_extruder.value, object_extruders, &print.config().filament_type),
                 translate_support_extruder(instance.print_object.config().support_material_interface_extruder.value, layer_tools, print.config().filament_soluble,
-                    0, object_extruders),
+                    0, object_extruders, &print.config().filament_type),
                 smooth_path,
                 previous_position
             );

@@ -376,6 +376,7 @@ void ToolOrdering::reorder_extruders(unsigned int last_extruder_id)
 
         if (lt.extruders.empty())
             continue;
+        lt.loaded_extruder = int(last_extruder_id) - 1;
         if (lt.extruders.size() == 1 && lt.extruders.front() == 0)
             lt.extruders.front() = last_extruder_id;
         else {
