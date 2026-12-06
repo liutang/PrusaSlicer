@@ -59,7 +59,7 @@ Differences from reference
 
 - Setting `mixed_color_sublayer` (bool, default false), Print Settings > Layers and perimeters (next to layer height), simple mode. Always shown, but enabled only when the project has at least one blend virtual extruder and the printer has more than one extruder (the Prusa Tab can disable a line, not hide it).
 - Tooltip: "Split layers that use a mixed filament into thin sublayers, one per component, instead of alternating whole layers."
-- Validation warnings (non-blocking): wipe tower enabled; sequential printing; any gradient virtual extruder used (it keeps today's per-layer behavior); a sublayer thinner than the component's `min_layer_height` (Q3, using the object's layer height); components of one blend with different nozzle diameters (5.2); a blend set as support or support interface extruder, which prints with the blend's top component (Q2, shown with the option on or off).
+- Validation warnings (non-blocking): wipe tower enabled; sequential printing; any gradient virtual extruder used (it keeps today's per-layer behavior); a sublayer thinner than the component's `min_layer_height` (Q3, using the thinnest layer of the object, so adaptive and variable layer heights are covered, Q4); components of one blend with different nozzle diameters (5.2); a blend set as support or support interface extruder, which prints with the blend's top component (Q2, shown with the option on or off).
 - Preview: the legend/color of a blend region is unchanged. Layer slider shows nominal layers only (no extra layers per sublayer).
 - G-code: each sublayer pass is wrapped in `;MIXED_SUBLAYER virtual=<id> component=<extruder> z=<z> height=<h>` and `;MIXED_SUBLAYER_END` (debug aid and post-processing hook, also used by tests).
 
@@ -199,7 +199,8 @@ Branching: implementation branches start from `v2.9.7-extended` at or after `74b
    (5.2), keeping painted virtual ids as their own regions (Q7), and giving blend regions their top component as config
    extruder (decided, see 5.2).
 5. Downstream fixes (5.6), AT9. Also: blend support and support interface extruders print with the top component and
-   warn (Q2), tested with the option on and off.
+   warn (Q2), tested with the option on and off. Variable layer height (Q4): a test with a layer height profile, and the
+   thin sublayer warning checking the thinnest actual layer.
 6. Docs, README note, release notes entry.
 
 ## 10. Open questions
@@ -207,7 +208,7 @@ Branching: implementation branches start from `v2.9.7-extended` at or after `74b
 - Q1. RESOLVED: Option A, see 5.2 and section 11.
 - Q2. RESOLVED: a blend set as `support_material_extruder` or `support_material_interface_extruder` prints with the blend's top component, in both sublayer modes, with a non-blocking warning. Today `clamp_exturder_to_default` (`PrintObject::object_config_from_model_object`) silently replaces it with extruder 1 for both settings, with the feature on or off. Extruder 1 may hold no filament (PrusaSlicer assumes every configured extruder is loaded), which leaves overhangs unsupported; the top component is always loaded because the model uses it. Rejected: keep extruder 1 and warn (the failure stays possible and the warning is easy to miss); split supports into sublayers (independent support layer heights, extra tool changes for removed material, mixes soluble or breakaway interface material); refuse to slice (breaks existing projects); alternate components per layer when the option is off (extra tool changes, two rules). Model region extruders (`perimeter_extruder`, `infill_extruder`, `solid_infill_extruder`) already keep their virtual id and are not affected.
 - Q3. RESOLVED: warn only, against the printer's per-extruder `min_layer_height` (section 4).
-- Q4. Adaptive layer height: support in v1 by deriving `lh` from the object layer, or block the combination? Bambu master has a dedicated "swallowed layer" mechanism; Orca main does not yet.
+- Q4. RESOLVED: adaptive and variable layer height are supported. Each layer's groups are built from that layer's own height (`layer.height` in `ToolOrdering::collect_extruders`) and looked up by virtual id and height, so a thinner layer splits into proportionally thinner passes, and objects with different heights at the same print_z get separate groups. No equivalent of Bambu's "swallowed layer" mechanism (Orca main has none either). Still to do in step 5: a test with a variable layer height profile, and the thin sublayer warning (section 4) checking the thinnest actual layer instead of the object's nominal `layer_height`, since adaptive layers can be thinner.
 - Q5. RESOLVED: always highest ID on top, same as Bambu/Orca for blends (section 3, rule 2). Their dominant-on-top case applies only to gradients, which are not split here. Confirmed on a Bambu Studio export of the hedgehog test: all four mixed filaments (2+4, 2+3, 3+4, 1+2+3) print the highest ID last, including the 50/50 ones. The visible color therefore depends on extruder numbering: putting the dominant color on the highest extruder makes it show on shallow slopes.
 - Q6. RESOLVED: no conflict found; GCodeProcessor ignores unknown comments. Tags: `;MIXED_SUBLAYER ...` and `;MIXED_SUBLAYER_END`.
 - Q7. RESOLVED: painted blends work with Option A using three small changes, see section 11.
