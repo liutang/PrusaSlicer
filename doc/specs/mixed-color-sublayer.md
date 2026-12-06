@@ -259,18 +259,24 @@ Footer note: the per-extruder `filament used` numbers moved with the extra toolc
 
 ## 14. Coverage matrix for the spikes
 
-Run with the cumulative spike binary (sections 11-13) on `ordering-flip-test.3mf`, extra CLI flags only. "Slices" means output was produced with sublayer passes and no Z flips.
+Test projects (generated, `doc/specs/spikes/make_sublayer_cases.py`, printer config taken from the 5-band demo):
+`sublayer-cases.3mf` has six objects: `L0_blend` (blend from layer 0), `Iron_blend` and `Iron_ctrl` (same box, blend vs E1),
+`Overhang_blend` and `Overhang_ctrl` (T shapes that need support, blend vs E1), `E2_neighbor` (keeps E2 busy).
+`sublayer-cases-colorchange.3mf` adds an M600 color change for E2 at Z 1.2.
+Analysis: `doc/specs/spikes/analyze_sublayer_gcode.py`. Spike binary = cumulative patch from section 13, `SPIKE_SKIP_REMAP=1 SPIKE_SUBLAYER=1`; controls run with the feature off.
 
-| Case | Result | Meaning / action |
+| Case | Result | Action |
 |---|---|---|
-| Ironing (`--ironing`) | Slices. **Likely defect:** both component passes (T0 and T1) emit ironing on blend layers | `ironing_extrusions` is outside the sublayer hook, so ironing of a blend region runs once per component at nominal Z with full ironing flow. Fix: iron a blend region only in the last (top) component pass. Not confirmed with a controlled comparison. |
-| Supports (`--support-material`) | **Vacuous**: the test model generated no support | Needs an overhang model. Known gap: a support or interface extruder set to the virtual id is not expanded by the spike (Q2). |
-| Skirt / brim | Slices, skirt and brim printed | No virtual id involved. Low risk; check `skirt_loops_per_extruder` with a multi-object job. |
-| Wipe tower (`--wipe-tower`) | Slices, 32 tower blocks | Correctness not inspected. Spec keeps "off in v1, warn". |
-| Spiral vase | **Already rejected** by Prusa ("single material objects only") | No work needed; removed from the warning list. |
-| Sequential (`--complete-objects`) | Slices (single object) | Multi-object case untested. |
-| `.bgcode` | Written; **not decoded** (no decoder available locally) | Low risk (blocks are encoded after processing); verify with the Python codec in `prusa-sublayer-mix`. |
-| Layer 0 | **Not run** | Needs a model whose blend starts at layer 0. Design says layer 0 keeps the old remap. |
-| Color change / `extruder_override` | **Not run** | `spike_push` bypasses groups when an override is active, so a blend layer with a color change would print the override extruder only. Decide behavior. |
-| Cooling buffer, time estimate, preview | **Not run** | Step 5. Extra toolchanges and sub-layer Z in `;HEIGHT` need checking in the G-code viewer. |
+| Layer 0 | **Defect (expected):** the first layer is split (0.15 + 0.05) | Implement the design rule: keep the old remap on layer 0. |
+| Ironing | **Defect, confirmed:** blend objects are ironed twice (T0 and T1, 287 moves each); the control is ironed once (309 moves) | Iron a blend region only in its last (top) component pass. |
+| Supports, auto, extruder "current" | Pass: support total unchanged (130.5 mm with and without the feature), not duplicated, heights not scaled; it is spread differently over T0/T1 | None. |
+| Supports, extruder set to the virtual id | Pass (no leak): Prusa already falls back to E1 for a virtual support extruder, with and without the feature | Q2: keep the fallback, consider a warning. |
+| Wipe tower | Slices; both tools print the tower; 0 Z flips | Geometry not inspected. Spec keeps "off in v1, warn". |
+| Sequential, 6 objects | Pass: 130 sublayer passes, 0 flips | None. |
+| Color change (M600, E2, Z 1.2, blend layer) | Pass: one M600 at Z 1.2 on T1, 0 flips | None. |
+| Per-layer tool change (`extruder_override`) | **Not reachable**: Prusa applies it only when the whole plate uses one extruder (MultiAsSingle), which a blend never is | Drop from scope. |
+| Spiral vase | **Not reachable**: rejected for multi-material objects | Drop from scope. |
+| Skirt / brim | Pass (earlier run): printed, no virtual id involved | None. |
+| `.bgcode` | Pass: decoded with the `prusa-sublayer-mix` codec; same 130 passes and identical XY extrusion total (1602.61 mm) as ASCII | None. |
+| Cooling buffer, time estimate, preview | **Not run** | Step 5. |
 | Physical print | **Not run** | Required before release. |
