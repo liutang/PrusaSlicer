@@ -59,7 +59,7 @@ Differences from reference
 
 - Setting `mixed_color_sublayer` (bool, default false), Print Settings > Layers and perimeters (next to layer height), simple mode, shown only when the project has at least one blend virtual extruder and the printer has more than one extruder.
 - Tooltip: "Split layers that use a mixed filament into thin sublayers, one per component, instead of alternating whole layers."
-- Validation warnings (non-blocking): wipe tower enabled; sequential printing; spiral vase; any gradient virtual extruder used (it keeps today's per-layer behavior); layer height times smallest ratio below the minimum printable height (Q3).
+- Validation warnings (non-blocking): wipe tower enabled; sequential printing; any gradient virtual extruder used (it keeps today's per-layer behavior); layer height times smallest ratio below the minimum printable height (Q3).
 - Preview: the legend/color of a blend region is unchanged. Layer slider shows nominal layers only (no extra layers per sublayer).
 - G-code: a `;MIXED_SUBLAYER` comment precedes each sublayer pass (debug aid, also used by tests).
 
@@ -256,3 +256,21 @@ Cost (inherent): a layer that starts on the higher component pays an extra toolc
 The order inside a blend is fixed by the top-surface rule, so the cost cannot be removed by flipping the blend. The only lever is where the other extruders sit around the blend passes. Accept it in v1 and measure on real prints.
 
 Footer note: the per-extruder `filament used` numbers moved with the extra toolchanges (+52 mm E1, +58 mm E2 in the flip test) while the XY extrusion total stayed equal, so the difference is toolchange prime/retract accounting, not material. Worth confirming against the INDX toolchange macro in step 5.
+
+## 14. Coverage matrix for the spikes
+
+Run with the cumulative spike binary (sections 11-13) on `ordering-flip-test.3mf`, extra CLI flags only. "Slices" means output was produced with sublayer passes and no Z flips.
+
+| Case | Result | Meaning / action |
+|---|---|---|
+| Ironing (`--ironing`) | Slices. **Likely defect:** both component passes (T0 and T1) emit ironing on blend layers | `ironing_extrusions` is outside the sublayer hook, so ironing of a blend region runs once per component at nominal Z with full ironing flow. Fix: iron a blend region only in the last (top) component pass. Not confirmed with a controlled comparison. |
+| Supports (`--support-material`) | **Vacuous**: the test model generated no support | Needs an overhang model. Known gap: a support or interface extruder set to the virtual id is not expanded by the spike (Q2). |
+| Skirt / brim | Slices, skirt and brim printed | No virtual id involved. Low risk; check `skirt_loops_per_extruder` with a multi-object job. |
+| Wipe tower (`--wipe-tower`) | Slices, 32 tower blocks | Correctness not inspected. Spec keeps "off in v1, warn". |
+| Spiral vase | **Already rejected** by Prusa ("single material objects only") | No work needed; removed from the warning list. |
+| Sequential (`--complete-objects`) | Slices (single object) | Multi-object case untested. |
+| `.bgcode` | Written; **not decoded** (no decoder available locally) | Low risk (blocks are encoded after processing); verify with the Python codec in `prusa-sublayer-mix`. |
+| Layer 0 | **Not run** | Needs a model whose blend starts at layer 0. Design says layer 0 keeps the old remap. |
+| Color change / `extruder_override` | **Not run** | `spike_push` bypasses groups when an override is active, so a blend layer with a color change would print the override extruder only. Decide behavior. |
+| Cooling buffer, time estimate, preview | **Not run** | Step 5. Extra toolchanges and sub-layer Z in `;HEIGHT` need checking in the G-code viewer. |
+| Physical print | **Not run** | Required before release. |
