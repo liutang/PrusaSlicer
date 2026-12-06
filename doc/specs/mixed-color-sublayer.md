@@ -268,7 +268,7 @@ Analysis: `doc/specs/spikes/analyze_sublayer_gcode.py`. Spike binary = cumulativ
 | Case | Result | Action |
 |---|---|---|
 | Layer 0 | **Fixed in spike (section 15):** first layer prints with one tool at full height (T0, 0.2) for all three blend objects; 0 sublayer passes on layer 0 | Carry into implementation. |
-| Ironing | **Fixed in spike (section 15):** blend objects are ironed once, by the top component (T1), at nominal Z | Open: the blend region irons 287 lines vs 309 on the identical control box. Cause not investigated. |
+| Ironing | **Fixed in spike (sections 15, 16):** blend objects are ironed once, by the top component (T1), at nominal Z, with the same 309 lines as the control | None. |
 | Supports, auto, extruder "current" | Pass: support total unchanged (130.5 mm with and without the feature), not duplicated, heights not scaled; it is spread differently over T0/T1 | None. |
 | Supports, extruder set to the virtual id | Pass (no leak): Prusa already falls back to E1 for a virtual support extruder, with and without the feature | Q2: keep the fallback, consider a warning. |
 | Wipe tower | Slices; both tools print the tower; 0 Z flips | Geometry not inspected. Spec keeps "off in v1, warn". |
@@ -295,6 +295,23 @@ Results (all generated and earlier test projects, feature on, same binary):
 - No regressions: 0 Z flips and no `T8` in all 9 runs (base, ironing, supports, wipe tower, sequential, color change, volume, painted, ordering projects). Sublayer passes 130 -> 124 on the generated project (the 6 removed are the layer-0 passes).
 - Off state: same 2-line timestamp difference to the unpatched build as before.
 
-Open:
-- Ironing coverage on blend regions is lower than on an identical E1 box (287 vs 309 lines in sublayer mode; 309 with the feature off). Possibly flow/spacing looked up with the virtual id (extruder 9). Investigate in step 4.
-- One intermediate run of the fix showed no ironing at all on blend objects; after a rebuild the result above was reproduced in 4 runs. Most likely a stale object file; noted in case it recurs.
+Open items from this section were explained in section 16 (out-of-bounds read in `Fill.cpp`), not by a stale build.
+
+## 16. Ironing coverage gap: root cause (out-of-bounds read)
+
+Symptom: in sublayer mode a blend box ironed 287 lines with `;WIDTH:1.50043`, the identical E1 box 309 lines with `;WIDTH:0.40161`; the blend ironing area was inset ~0.5 mm more on every side.
+
+Cause: `Layer::make_ironing` (`Fill/Fill.cpp:882`) reads `print.config().nozzle_diameter.values[ironing_params.extruder - 1]`.
+For a blend region the extruder is the virtual id (9) on an 8-extruder printer, so this reads past the end of the vector: undefined behavior.
+It is the only unchecked `values[extruder - 1]` lookup in libslic3r; the other per-extruder lookups use `get_at()`, which falls back to extruder 1's value.
+
+Confirmation: with `get_at()` instead of `values[]` (patch `doc/specs/spikes/fix-ironing-width-full.patch`), the blend box irons 309 lines at width 0.40161 with the same extents as the control, in 3 of 3 runs.
+The undefined behavior also explains the earlier run where blend objects were not ironed at all.
+
+**Pre-existing bug in the current release (feature off):** a gradient virtual extruder with explicit `minz`/`maxz` shorter than the object leaves its slices in the virtual region outside the range (the resolver returns 0 there and the remap skips those layers).
+Clean build of `v2.9.7-extended` (no spike code), `doc/specs/spikes/gradient-short-range.3mf` with ironing, 3 runs:
+- Every run emits 19 toolchanges to `T8`, a tool that does not exist; GCodeProcessor logs "invalid toolchange" 19 times.
+- Ironing is non-deterministic: run 1 ironed the out-of-range region at width 1.50043, runs 2 and 3 did not iron it at all.
+This is independent of the sublayer feature and should be fixed in the release (resolve out-of-range gradient layers to a physical extruder, and use `get_at()` in `make_ironing`).
+
+Implementation rule for the sublayer feature: a blend region must not hand its virtual id to per-extruder config lookups. Options: give the region the top component as its config extruder and keep the identity only in `source_virtual_extruder_id()`, or audit every lookup. Decide in step 3.
