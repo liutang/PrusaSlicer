@@ -232,7 +232,27 @@ Observed (volume test, 0.20 layer, 75/25, layer at Z 0.6):
 - Filament usage footer stays consistent (total 5.52 g with and without the feature; E1/E2 shift as expected).
 
 Not verified (still open):
-- Pass order is not enforced. In both projects the blend components were already ordered ascending by luck of the extruder optimizer. `reorder_extruders` can flip them when the previous layer ends on a higher component, which would put a z decrease inside a layer. The topological ordering step (5.4) is still required.
+- (Resolved in section 13) Pass order enforcement.
 - Layer 0 was split too (the spike gated the remap for all layers); the design says layer 0 keeps the old remap.
 - Ironing, support, skirt/brim with a virtual extruder, `extruder_override` (color change), wipe tower, sequential printing, spiral vase, cooling buffer behavior, time estimate with the extra toolchanges, `.bgcode`.
 - Z travel behavior between sublayers was only inspected in text; no print test.
+
+## 13. Spike results (component pass ordering)
+
+Patch: `doc/specs/spikes/ordering-full.patch` (cumulative, includes sections 11 and 12). Test: `doc/specs/spikes/ordering-flip-test.3mf`
+(only E1, E2 and a 75/25 blend; E1 and E2 are the only extruders, so `reorder_extruders` rotates the previous layer's last extruder to the front).
+
+Reproduction (before): 5 of 10 blend layers printed E2 first, then E1, so Z dropped inside the layer (for example 0.80 then 0.75) and the visible top component was E1.
+Cause: `ToolOrdering::reorder_extruders` moves the previous layer's last extruder to the front, which can put a higher component before a lower one.
+
+Fix that worked: inside the loop of `reorder_extruders`, right before `last_extruder_id = lt.extruders.back()` (extruders are 1-based there), run a Kahn topological sort
+over edges `c0 -> c1 -> ...` of every group on the layer, using the optimizer's position as the tie-break priority. If the sort does not cover all extruders, keep the optimizer's order.
+Doing it inside the loop matters: the next layer's start extruder then comes from the corrected order. ~30 lines, no new state.
+
+Results (after): 0 flips on all three test projects (flip test 20 passes, volume test 20, painted test 50). XY extrusion total identical before/after (1442.9 mm).
+Because every group's edges follow ascending ids, the constraint graph is always acyclic, so the fallback is never needed for blends alone.
+
+Cost (inherent): a layer that starts on the higher component pays an extra toolchange. Flip test: toolchange macros 13 -> 22. Per flipped layer the tools go from `T0` to `T0, T1`.
+The order inside a blend is fixed by the top-surface rule, so the cost cannot be removed by flipping the blend. The only lever is where the other extruders sit around the blend passes. Accept it in v1 and measure on real prints.
+
+Footer note: the per-extruder `filament used` numbers moved with the extra toolchanges (+52 mm E1, +58 mm E2 in the flip test) while the XY extrusion total stayed equal, so the difference is toolchange prime/retract accounting, not material. Worth confirming against the INDX toolchange macro in step 5.

@@ -1,0 +1,331 @@
+diff --git a/src/libslic3r/GCode.cpp b/src/libslic3r/GCode.cpp
+index 9d68dbc3f5..04761a44a4 100644
+--- a/src/libslic3r/GCode.cpp
++++ b/src/libslic3r/GCode.cpp
+@@ -2775,6 +2775,7 @@ LayerResult GCodeGenerator::process_layer(
+         }
+     }
+ 
++    m_spike_layer_tools = &layer_tools;
+     const bool has_custom_gcode_to_emit     = single_object_instance_idx == size_t(-1) && layer_tools.custom_gcode != nullptr;
+     const int  extruder_id_for_custom_gcode = int(layer_tools.extruder_needed_for_color_changer) - 1;
+ 
+@@ -3026,8 +3027,34 @@ std::string GCodeGenerator::extrude_slices(
+     }
+ 
+     std::string gcode;
++    // SPIKE: enter/leave a sublayer pass for a blend region: scales flow/height and moves the layer Z.
++    const float spike_nominal_z = m_last_layer_z;
++    auto spike_enter = [&](const PrintRegion *region) {
++        m_spike_flow_ratio = 0.; m_spike_height = 0.;
++        m_last_layer_z = spike_nominal_z;
++        if (m_spike_layer_tools == nullptr || region == nullptr) return;
++        const auto sv = region->source_virtual_extruder_id();
++        if (!sv) return;
++        const LayerTools::SpikeMixGroup *g = m_spike_layer_tools->spike_group_for(*sv);
++        if (g == nullptr) return;
++        const unsigned int cur = m_writer.extruder()->id();
++        double cum = 0.;
++        for (size_t k = 0; k < g->comps0.size(); ++k) {
++            if (g->comps0[k] == cur) {
++                m_spike_flow_ratio = g->sub_h[k] / g->lh;
++                m_spike_height     = g->sub_h[k];
++                m_last_layer_z     = float(spike_nominal_z - g->lh + cum + g->sub_h[k]);
++                gcode += "; SPIKE_SUBLAYER virtual=" + std::to_string(*sv) + " comp=" + std::to_string(cur) +
++                         " z=" + float_to_string_decimal_point(m_last_layer_z) + " h=" + float_to_string_decimal_point(m_spike_height) + "\n";
++                return;
++            }
++            cum += g->sub_h[k];
++        }
++    };
++    auto spike_leave = [&]() { m_spike_flow_ratio = 0.; m_spike_height = 0.; m_last_layer_z = spike_nominal_z; };
+     for (const SliceExtrusions &slice_extrusions : slices_extrusions) {
+         for (const IslandExtrusions &island_extrusions : slice_extrusions.common_extrusions) {
++            spike_enter(island_extrusions.region);
+             if (island_extrusions.infill_first) {
+                 gcode += this->extrude_infill_ranges(island_extrusions.infill_ranges, "infill");
+                 gcode += this->extrude_perimeters(*island_extrusions.region, island_extrusions.perimeters, print_instance);
+@@ -3035,6 +3062,7 @@ std::string GCodeGenerator::extrude_slices(
+                 gcode += this->extrude_perimeters(*island_extrusions.region, island_extrusions.perimeters, print_instance);
+                 gcode += this->extrude_infill_ranges(island_extrusions.infill_ranges, "infill");
+             }
++            spike_leave();
+         }
+ 
+         gcode += this->extrude_infill_ranges(slice_extrusions.ironing_extrusions, "ironing");
+@@ -3483,12 +3511,17 @@ double cap_speed(
+ }
+ 
+ std::string GCodeGenerator::_extrude(
+-    const ExtrusionAttributes       &path_attr,
++    const ExtrusionAttributes       &path_attr_in,
+     const Geometry::ArcWelder::Path &path,
+     const std::string_view           description,
+     double                           speed,
+     const EmitModifiers             &emit_modifiers)
+ {
++    ExtrusionAttributes path_attr = path_attr_in;
++    if (m_spike_flow_ratio > 0.) {   // SPIKE: sublayer pass
++        path_attr.mm3_per_mm *= m_spike_flow_ratio;
++        path_attr.height      = float(m_spike_height);
++    }
+     std::string gcode;
+     const std::string_view description_bridge = path_attr.role.is_bridge() ? " (bridge)"sv : ""sv;
+ 
+diff --git a/src/libslic3r/GCode.hpp b/src/libslic3r/GCode.hpp
+index cdbc81f90b..285b7228c2 100644
+--- a/src/libslic3r/GCode.hpp
++++ b/src/libslic3r/GCode.hpp
+@@ -451,6 +451,10 @@ private:
+     // Support for G-Code Processor
+     float                               m_last_height{ 0.0f };
+     float                               m_last_layer_z{ 0.0f };
++    // SPIKE(ToolOrdering expansion)
++    const LayerTools*                   m_spike_layer_tools{ nullptr };
++    double                              m_spike_flow_ratio{ 0. };
++    double                              m_spike_height{ 0. };
+     float                               m_max_layer_z{ 0.0f };
+     float                               m_last_width{ 0.0f };
+ 
+diff --git a/src/libslic3r/GCode/ExtrusionOrder.cpp b/src/libslic3r/GCode/ExtrusionOrder.cpp
+index 19caec0a76..23ff2711c0 100644
+--- a/src/libslic3r/GCode/ExtrusionOrder.cpp
++++ b/src/libslic3r/GCode/ExtrusionOrder.cpp
+@@ -508,6 +508,10 @@ std::vector<NormalExtrusions> get_normal_extrusions(
+                     return false;
+                 }
+ 
++                if (const auto sv = region.source_virtual_extruder_id(); sv && !layer_tools.spike_groups.empty()) {
++                    if (const auto *g = layer_tools.spike_group_for(*sv))   // SPIKE: print the blend region once per component
++                        return std::find(g->comps0.begin(), g->comps0.end(), extruder_id) != g->comps0.end();
++                }
+                 if (get_extruder_id(entity_collection, layer_tools, region, instance.instance_id) != static_cast<int>(extruder_id)) {
+                     return false;
+                 }
+diff --git a/src/libslic3r/GCode/ToolOrdering.cpp b/src/libslic3r/GCode/ToolOrdering.cpp
+index 9a08cca780..a40323ef87 100644
+--- a/src/libslic3r/GCode/ToolOrdering.cpp
++++ b/src/libslic3r/GCode/ToolOrdering.cpp
+@@ -26,6 +26,10 @@
+ #include <boost/log/trivial.hpp>
+ #include <libslic3r/libslic3r.h>
+ #include <cassert>
++#include <map>
++#include <set>
++#include <queue>
++#include <cstdlib>
+ #include <limits>
+ #include <cmath>
+ #include <cstring>
+@@ -254,6 +258,29 @@ void ToolOrdering::collect_extruders(
+             layer_tools.has_support = true;
+     }
+ 
++
++    // SPIKE(ToolOrdering expansion): a blend region (source_virtual set) is expanded into its components.
++    const bool spike_sublayer = std::getenv("SPIKE_SUBLAYER") != nullptr;
++    auto spike_push = [&](LayerTools &lt, const PrintRegion &region, unsigned int ext_1based, double layer_height) {
++        const auto sv = region.source_virtual_extruder_id();
++        if (!spike_sublayer || !sv || *sv != ext_1based) { lt.extruders.emplace_back(ext_1based); return; }
++        if (!lt.spike_group_for(*sv)) {
++            for (const FullSpectrum::VirtualExtruder &ve : object.print()->virtual_extruders()) {
++                if (ve.id != *sv || ve.components.empty()) continue;
++                double sum = 0; for (const auto &c : ve.components) sum += c.ratio;
++                std::vector<std::pair<unsigned int, double>> comps;
++                for (const auto &c : ve.components) comps.emplace_back(c.extruder_id, c.ratio / sum);
++                std::sort(comps.begin(), comps.end());
++                LayerTools::SpikeMixGroup g; g.virtual_id_1based = *sv; g.lh = layer_height;
++                for (auto &[e, r] : comps) { g.comps0.push_back(e - 1); g.sub_h.push_back(r * layer_height); }
++                lt.spike_groups.push_back(std::move(g));
++            }
++        }
++        if (const auto *g = lt.spike_group_for(*sv))
++            for (unsigned int c0 : g->comps0) lt.extruders.emplace_back(c0 + 1);
++        else
++            lt.extruders.emplace_back(ext_1based);
++    };
+     // Extruder overrides are ordered by print_z.
+     std::vector<std::pair<double, unsigned int>>::const_iterator it_per_layer_extruder_override = per_layer_extruder_switches.begin();
+     unsigned int extruder_override = 0;
+@@ -297,7 +324,7 @@ void ToolOrdering::collect_extruders(
+                 }
+ 
+                 if (something_nonoverriddable)
+-               		layer_tools.extruders.emplace_back(extruder_override == 0 ? region.config().perimeter_extruder.value : extruder_override);
++               		{ if (extruder_override == 0) spike_push(layer_tools, region, region.config().perimeter_extruder.value, layer->height); else layer_tools.extruders.emplace_back(extruder_override); }
+ 
+                 layer_tools.has_object = true;
+             }
+@@ -325,9 +352,9 @@ void ToolOrdering::collect_extruders(
+             if (something_nonoverriddable || !m_print_config_ptr) {
+             	if (extruder_override == 0) {
+ 	                if (has_solid_infill)
+-	                    layer_tools.extruders.emplace_back(region.config().solid_infill_extruder);
++	                    spike_push(layer_tools, region, region.config().solid_infill_extruder, layer->height);
+ 	                if (has_infill)
+-	                    layer_tools.extruders.emplace_back(region.config().infill_extruder);
++	                    spike_push(layer_tools, region, region.config().infill_extruder, layer->height);
+             	} else if (has_solid_infill || has_infill)
+             		layer_tools.extruders.emplace_back(extruder_override);
+             }
+@@ -416,6 +443,31 @@ void ToolOrdering::reorder_extruders(unsigned int last_extruder_id)
+                 std::rotate(lt.extruders.begin(), it, it + 1);
+             }
+         }
++        // SPIKE(ordering): inside a blend group the components must print in ascending order
++        // (the top sublayer is the highest physical id). Topological sort over the group edges
++        // c0->c1->..., preferring the optimizer's current position. extruders are 1-based here.
++        if (!lt.spike_groups.empty() && lt.extruders.size() > 1) {
++            std::map<unsigned int, std::vector<unsigned int>> adj;
++            std::map<unsigned int, int> indeg;
++            std::map<unsigned int, size_t> pos;
++            for (size_t i = 0; i < lt.extruders.size(); ++i) { indeg[lt.extruders[i]] = 0; pos[lt.extruders[i]] = i; }
++            std::set<std::pair<unsigned int, unsigned int>> edges;
++            for (const auto &g : lt.spike_groups)
++                for (size_t i = 0; i + 1 < g.comps0.size(); ++i) {
++                    unsigned int a = g.comps0[i] + 1, b = g.comps0[i + 1] + 1;
++                    if (indeg.count(a) && indeg.count(b) && edges.insert({a, b}).second) { adj[a].push_back(b); ++indeg[b]; }
++                }
++            auto cmp = [&pos](unsigned int l, unsigned int r) { return pos[l] > pos[r]; };
++            std::priority_queue<unsigned int, std::vector<unsigned int>, decltype(cmp)> pq(cmp);
++            for (auto &[e, d] : indeg) if (d == 0) pq.push(e);
++            std::vector<unsigned int> sorted;
++            while (!pq.empty()) {
++                unsigned int e = pq.top(); pq.pop(); sorted.push_back(e);
++                for (unsigned int n : adj[e]) if (--indeg[n] == 0) pq.push(n);
++            }
++            if (sorted.size() == lt.extruders.size())
++                lt.extruders = std::move(sorted);
++        }
+         last_extruder_id = lt.extruders.back();
+     }
+ 
+diff --git a/src/libslic3r/GCode/ToolOrdering.hpp b/src/libslic3r/GCode/ToolOrdering.hpp
+index 4b494637ef..c4bd735c4c 100644
+--- a/src/libslic3r/GCode/ToolOrdering.hpp
++++ b/src/libslic3r/GCode/ToolOrdering.hpp
+@@ -102,6 +102,19 @@ public:
+ 	// Returns a zero based extruder this eec should be printed with, according to PrintRegion config or extruder_override if overriden.
+ 	unsigned int extruder(const ExtrusionEntityCollection &extrusions, const PrintRegion &region) const;
+ 
++    // SPIKE(ToolOrdering expansion): sublayer groups of blend regions on this layer.
++    struct SpikeMixGroup {
++        unsigned int              virtual_id_1based = 0;
++        std::vector<unsigned int> comps0;   // physical, 0-based, ascending
++        std::vector<double>       sub_h;    // same order
++        double                    lh = 0.;
++    };
++    std::vector<SpikeMixGroup>  spike_groups;
++    const SpikeMixGroup* spike_group_for(unsigned int virtual_id_1based) const {
++        for (const auto &g : spike_groups) if (g.virtual_id_1based == virtual_id_1based) return &g;
++        return nullptr;
++    }
++
+     coordf_t 					print_z	= 0.;
+     bool 						has_object = false;
+     bool						has_support = false;
+diff --git a/src/libslic3r/PrintApply.cpp b/src/libslic3r/PrintApply.cpp
+index 49753ecdc6..8480bc0f51 100644
+--- a/src/libslic3r/PrintApply.cpp
++++ b/src/libslic3r/PrintApply.cpp
+@@ -32,6 +32,7 @@
+ #include "libslic3r/TriangleSelector.hpp"
+ #include "libslic3r/libslic3r.h"
+ #include "libslic3r/CustomParametersHandling.hpp"
++#include <cstdlib>
+ #include "libslic3r/Feature/FullSpectrum/VirtualExtruder.hpp"
+ 
+ using Slic3r::FullSpectrum::VirtualExtruder;
+@@ -1106,7 +1107,10 @@ static PrintObjectRegions* generate_print_object_regions(
+                     cfg.perimeter_extruder.value    = painted_extruder_id;
+                     cfg.solid_infill_extruder.value = painted_extruder_id;
+                     cfg.infill_extruder.value       = painted_extruder_id;
+-                    layer_range.painted_regions.push_back({ painted_extruder_id, parent_region_id, get_create_region(std::move(cfg))});
++                    std::optional<unsigned int> sv;
++                    if (painted_extruder_id > num_physical_extruders && FullSpectrum::is_virtual_extruder(painted_extruder_id, virtual_extruders))
++                        sv = painted_extruder_id;
++                    layer_range.painted_regions.push_back({ painted_extruder_id, parent_region_id, get_create_region(std::move(cfg), sv)});
+                 }
+         // Sort the regions by parent region::print_object_region_id() and extruder_id to help the slicing algorithm when applying MM segmentation.
+         std::sort(layer_range.painted_regions.begin(), layer_range.painted_regions.end(), [&layer_range](auto &l, auto &r) {
+@@ -1641,7 +1645,15 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
+ 
+             // Expand virtual extruder IDs to their physical components.
+             // PaintedRegions will be created only for physical extruder IDs.
+-            painting_extruders = expand_virtual_extruders_1based(painting_extruders, virtual_extruders);
++            {   // SPIKE(Q7): with SPIKE_SKIP_REMAP keep the virtual ids as painted regions too.
++                std::vector<unsigned int> virtual_ids;
++                for (unsigned int id : painting_extruders)
++                    if (FullSpectrum::is_virtual_extruder(id, virtual_extruders))
++                        virtual_ids.push_back(id);
++                painting_extruders = expand_virtual_extruders_1based(painting_extruders, virtual_extruders);
++                if (std::getenv("SPIKE_SKIP_REMAP"))
++                    painting_extruders.insert(painting_extruders.end(), virtual_ids.begin(), virtual_ids.end());
++            }
+         }
+         if (model_object_status.print_object_regions_status == ModelObjectStatus::PrintObjectRegionsStatus::Valid) {
+             // Verify that the trafo for regions & volume bounding boxes thus for regions is still applicable.
+diff --git a/src/libslic3r/PrintObjectSlice.cpp b/src/libslic3r/PrintObjectSlice.cpp
+index d13251e8ae..70cad67177 100644
+--- a/src/libslic3r/PrintObjectSlice.cpp
++++ b/src/libslic3r/PrintObjectSlice.cpp
+@@ -23,6 +23,8 @@
+ #include "ShortestPath.hpp"
+ #include "admesh/stl.h"
+ #include "libslic3r/Feature/Interlocking/InterlockingGenerator.hpp"
++#include <cstdlib>
++#include <cstdio>
+ #include "libslic3r/Feature/FullSpectrum/VirtualExtruder.hpp"
+ #include "libslic3r/BoundingBox.hpp"
+ #include "libslic3r/ExPolygon.hpp"
+@@ -622,7 +624,7 @@ void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_can
+     std::vector<std::vector<ExPolygons>> segmentation = multi_material_segmentation_by_painting(print_object, throw_on_cancel);
+     assert(segmentation.size() == print_object.layer_count());
+ 
+-    if (!print_object.print()->virtual_extruders().empty()) {
++    if (!print_object.print()->virtual_extruders().empty() && !std::getenv("SPIKE_SKIP_REMAP")) {
+         std::vector<double> print_z_per_layer(segmentation.size());
+         for (size_t layer_id = 0; layer_id < segmentation.size(); ++layer_id) {
+             print_z_per_layer[layer_id] = print_object.get_layer(int(layer_id))->print_z;
+@@ -642,7 +644,8 @@ void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_can
+             const auto  &layer_ranges   = print_object.shared_regions()->layer_ranges;
+             double       z              = print_object.get_layer(int(range.begin()))->slice_z;
+             auto         it_layer_range = layer_range_first(layer_ranges, z);
+-            const size_t num_extruders = print_object.print()->config().nozzle_diameter.size();
++            size_t num_extruders = print_object.print()->config().nozzle_diameter.size();
++            if (std::getenv("SPIKE_SKIP_REMAP") && !segmentation.empty()) num_extruders = std::max(num_extruders, segmentation.front().size());
+ 
+             struct ByExtruder {
+                 ExPolygons  expolygons;
+@@ -991,7 +994,7 @@ void PrintObject::slice_volumes()
+         apply_fuzzy_skin_segmentation(*this, [print]() { print->throw_if_canceled(); });
+     }
+ 
+-    if (!m_print->virtual_extruders().empty()) {
++    if (!m_print->virtual_extruders().empty() && !std::getenv("SPIKE_SKIP_REMAP")) {
+         FullSpectrum::remap_virtual_region_slices_to_physical(
+             *this,
+             m_print->num_physical_extruders(),
+@@ -999,6 +1002,22 @@ void PrintObject::slice_volumes()
+         );
+     }
+ 
++    if (std::getenv("SPIKE_DUMP")) {
++        for (size_t li : {size_t(0), size_t(1), size_t(2), size_t(20), size_t(21)}) {
++            if (li >= this->layer_count()) break;
++            const Layer *l = this->get_layer(int(li));
++            for (int ri = 0; ri < l->region_count(); ++ri) {
++                const LayerRegion *lr = l->get_region(ri);
++                if (lr->slices().empty()) continue;
++                double area = 0; for (const Surface &sf : lr->slices().surfaces) area += unscaled(unscaled(sf.expolygon.area()));
++                const PrintRegionConfig &c = lr->region().config();
++                const auto sv = lr->region().source_virtual_extruder_id();
++                fprintf(stderr, "SPIKE layer %zu region %d slice_area %.1f perim_ext %d infill_ext %d source_virtual %d\n",
++                        li, ri, area, c.perimeter_extruder.value, c.infill_extruder.value, sv ? int(*sv) : -1);
++            }
++        }
++    }
++
+     if (m_config.interlocking_beam) {
+         BOOST_LOG_TRIVIAL(debug) << "Slicing volumes - Applying multi-material interlocking";
+         InterlockingGenerator::generate_interlocking_structure(*this);
