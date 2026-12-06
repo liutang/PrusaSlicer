@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <numeric>
+#include <set>
 #include <sstream>
 
 #include "libslic3r/ClipperUtils.hpp"
@@ -266,6 +267,97 @@ SCENARIO("Stacked cubes", "[Multi]")
         }
         THEN("T0 is never used for lower object") {
             REQUIRE(T1_shells.empty());
+        }
+    }
+}
+
+namespace {
+
+struct SupportTools
+{
+    // Per layer: the tool loaded when the layer starts and the tools printing support on it.
+    std::vector<std::pair<int, std::set<int>>> layers;
+    // Per layer: all the tools extruding on it.
+    std::vector<std::set<int>>                 extruding;
+    size_t                                     toolchanges = 0;
+};
+
+// Support printed with "don't care" extruders by an object with perimeters on extruder 1 and infill on extruder 2.
+SupportTools slice_support_tools(const char *filament_types)
+{
+    const std::string gcode = Slic3r::Test::slice({ Slic3r::Test::TestMesh::overhang },
+        {
+            { "nozzle_diameter",                        "0.4, 0.4" },
+            { "filament_type",                          filament_types },
+            { "perimeter_extruder",                     1 },
+            { "infill_extruder",                        2 },
+            { "solid_infill_extruder",                  2 },
+            { "support_material",                       1 },
+            { "support_material_extruder",              0 },
+            { "support_material_interface_extruder",    0 },
+            { "skirts",                                 0 },
+        });
+    SupportTools out;
+    int          tool    = 0;
+    bool         support = false;
+    GCodeReader  parser;
+    parser.parse_buffer(gcode, [&](Slic3r::GCodeReader &, const Slic3r::GCodeReader::GCodeLine &line) {
+        const std::string &raw = line.raw();
+        if (boost::starts_with(raw, ";LAYER_CHANGE")) {
+            out.layers.push_back({ tool, {} });
+            out.extruding.emplace_back();
+        }
+        else if (boost::starts_with(raw, ";TYPE:"))
+            support = boost::starts_with(raw, ";TYPE:Support material");
+        else if (boost::starts_with(line.cmd(), "T")) {
+            const int new_tool = atoi(line.cmd().data() + 1);
+            if (new_tool != tool && ! out.layers.empty())
+                ++ out.toolchanges;
+            tool = new_tool;
+        } else if (line.extruding(parser) && line.dist_XY(parser) > 0 && ! out.layers.empty()) {
+            out.extruding.back().insert(tool);
+            if (support)
+                out.layers.back().second.insert(tool);
+        }
+    });
+    return out;
+}
+
+} // namespace
+
+SCENARIO("\"Don't care\" support follows the loaded extruder", "[Multi]")
+{
+    GIVEN("an object printed with two extruders and support on \"don't care\" extruders") {
+        WHEN("both filaments are of the same type") {
+            const SupportTools tools = slice_support_tools("PLA;PLA");
+            THEN("every layer prints its support with the extruder loaded when it starts") {
+                size_t      layers_with_support = 0;
+                std::set<int> support_tools;
+                for (const auto &[loaded, printing] : tools.layers)
+                    if (! printing.empty()) {
+                        ++ layers_with_support;
+                        CHECK(printing == std::set<int>{ loaded });
+                        support_tools.insert(printing.begin(), printing.end());
+                    }
+                REQUIRE(layers_with_support > 2);
+                CHECK(support_tools.size() == 2);
+            }
+            THEN("it takes no more tool changes than keeping the support on one extruder") {
+                CHECK(tools.toolchanges <= slice_support_tools("PLA;PETG").toolchanges);
+            }
+        }
+        WHEN("the filaments are of different types") {
+            const SupportTools tools = slice_support_tools("PLA;PETG");
+            THEN("the support keeps to the lowest numbered extruder printing at the layer") {
+                size_t layers_with_support = 0;
+                for (size_t i = 0; i < tools.layers.size(); ++ i)
+                    if (const std::set<int> &printing = tools.layers[i].second; ! printing.empty()) {
+                        ++ layers_with_support;
+                        // A layer of support only is printed by the extruder loaded before it, as before.
+                        CHECK(printing == std::set<int>{ *tools.extruding[i].begin() });
+                    }
+                REQUIRE(layers_with_support > 2);
+            }
         }
     }
 }
