@@ -153,7 +153,7 @@ Manual: slice the `SublayerMix_5Band_Demo` project on the INDX 8T profile, inspe
 
 ## 9. Implementation plan (each step lands with its tests)
 
-1. (Done) Q1 and Q7 spikes, see section 11.
+1. (Done) Q1, Q7 and ToolOrdering/emission spikes, see sections 11 and 12.
 2. Config option + Tab UI + validation warnings (no behavior).
 3. `resolve_blend_sublayers()` + DAG ordering + `LayerTools` data, unit tested without G-code.
 4. G-code emission hooks (5.5), AT1-AT7.
@@ -211,3 +211,28 @@ Layer 2 areas (mm2):
 The blend area (40.0) equals what left E6 (15.1) and E2 (24.9). Layer 1 shows the same. The virtual region carries `source_virtual 9`, extruder 9. Same `T8` leak as Q1 without ToolOrdering expansion.
 
 Caveats: the loop in `PrintObjectSlice.cpp` assumes a PaintedRegion exists for every non-empty segmentation slot (only an `assert` guards it), so when sublayer mode is on every virtual slot that can appear must get a PaintedRegion (also for painted regions inside layer ranges and for modifiers). Layer 0 must still remap (needs the physical regions kept in change 1).
+
+## 12. Spike results (ToolOrdering expansion and G-code emission)
+
+Patch: `doc/specs/spikes/to-expansion-full.patch` (cumulative: Q1 and Q7 gates plus the changes below; enabled with `SPIKE_SKIP_REMAP=1 SPIKE_SUBLAYER=1`).
+Run on both test projects.
+
+Hooks that worked (all small):
+1. `LayerTools` gets `spike_groups` (virtual id, ascending physical components, `sub_h`, layer height). Filled in `ToolOrdering::collect_extruders` when a region has `source_virtual_extruder_id()` equal to the extruder it asks for. The components are pushed into `layer_tools.extruders` instead of the virtual id (3 call sites: perimeter, solid infill, infill).
+2. `ExtrusionOrder.cpp`, normal-extrusion `should_pick_extrusion`: a blend region is picked by every component's pass (membership instead of equality).
+3. `GCodeGenerator::extrude_slices`: per island, look up the group by `island.region->source_virtual_extruder_id()` and the current extruder, then set `m_last_layer_z = nominal - lh + cumulative + sub_h`, a flow ratio `sub_h / lh` and a height; restore after the island. Other regions in the same extruder pass keep their normal Z and flow.
+4. `GCodeGenerator::_extrude`: copy `path_attr`, scale `mm3_per_mm` by the ratio and set `height` (so the `;HEIGHT:` tag is right).
+
+Observed (volume test, 0.20 layer, 75/25, layer at Z 0.6):
+- Order and Z: T0 pass at z 0.55, `;HEIGHT:0.15`; toolchange; T1 pass at z 0.60, `;HEIGHT:0.05`. Regions of other extruders in the same pass print at 0.60 with `;HEIGHT:0.2`.
+- Flow: 182 identical XY extrusion moves per pass; E sum 23.108 vs 7.703, ratio 3.000 (exact).
+- Geometry is shared: no duplicate walls, because the region was sliced once (Q1/Q7).
+- Virtual id never reaches the G-code (no `T8`, no GCodeProcessor errors). Both the volume and painted projects slice cleanly.
+- Off state: G-code identical to the unpatched build apart from 4 timestamp/estimate lines (G5 holds for the spike).
+- Filament usage footer stays consistent (total 5.52 g with and without the feature; E1/E2 shift as expected).
+
+Not verified (still open):
+- Pass order is not enforced. In both projects the blend components were already ordered ascending by luck of the extruder optimizer. `reorder_extruders` can flip them when the previous layer ends on a higher component, which would put a z decrease inside a layer. The topological ordering step (5.4) is still required.
+- Layer 0 was split too (the spike gated the remap for all layers); the design says layer 0 keeps the old remap.
+- Ironing, support, skirt/brim with a virtual extruder, `extruder_override` (color change), wipe tower, sequential printing, spiral vase, cooling buffer behavior, time estimate with the extra toolchanges, `.bgcode`.
+- Z travel behavior between sublayers was only inspected in text; no print test.
