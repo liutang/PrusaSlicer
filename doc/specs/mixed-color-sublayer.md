@@ -267,8 +267,8 @@ Analysis: `doc/specs/spikes/analyze_sublayer_gcode.py`. Spike binary = cumulativ
 
 | Case | Result | Action |
 |---|---|---|
-| Layer 0 | **Defect (expected):** the first layer is split (0.15 + 0.05) | Implement the design rule: keep the old remap on layer 0. |
-| Ironing | **Defect, confirmed:** blend objects are ironed twice (T0 and T1, 287 moves each); the control is ironed once (309 moves) | Iron a blend region only in its last (top) component pass. |
+| Layer 0 | **Fixed in spike (section 15):** first layer prints with one tool at full height (T0, 0.2) for all three blend objects; 0 sublayer passes on layer 0 | Carry into implementation. |
+| Ironing | **Fixed in spike (section 15):** blend objects are ironed once, by the top component (T1), at nominal Z | Open: the blend region irons 287 lines vs 309 on the identical control box. Cause not investigated. |
 | Supports, auto, extruder "current" | Pass: support total unchanged (130.5 mm with and without the feature), not duplicated, heights not scaled; it is spread differently over T0/T1 | None. |
 | Supports, extruder set to the virtual id | Pass (no leak): Prusa already falls back to E1 for a virtual support extruder, with and without the feature | Q2: keep the fallback, consider a warning. |
 | Wipe tower | Slices; both tools print the tower; 0 Z flips | Geometry not inspected. Spec keeps "off in v1, warn". |
@@ -280,3 +280,21 @@ Analysis: `doc/specs/spikes/analyze_sublayer_gcode.py`. Spike binary = cumulativ
 | `.bgcode` | Pass: decoded with the `prusa-sublayer-mix` codec; same 130 passes and identical XY extrusion total (1602.61 mm) as ASCII | None. |
 | Cooling buffer, time estimate, preview | **Not run** | Step 5. |
 | Physical print | **Not run** | Required before release. |
+
+## 15. Spike results (layer 0 and ironing fixes)
+
+Patch: `doc/specs/spikes/fix-l0-ironing-full.patch` (cumulative; replaces the earlier patches as the reference).
+
+Changes:
+1. Layer 0: both remap functions in `Feature/FullSpectrum/VirtualExtruder.cpp` (`remap_virtual_region_slices_to_physical`, `remap_virtual_extruders_to_physical`) run as before but skip layers above 0 in sublayer mode. The `PrintObjectSlice.cpp` gates from Q1/Q7 are removed; the remap always runs. On layer 0 the blend area moves into the physical region of the cycle's first extruder, so ToolOrdering sees no group there.
+2. Ironing: in `GCodeGenerator::extrude_slices`, ironing ranges whose region belongs to a group are kept only when the current extruder is the group's last (top) component. Flow and Z are not touched, so ironing runs at nominal Z with normal ironing flow.
+
+Results (all generated and earlier test projects, feature on, same binary):
+- Layer 0: 0 sublayer passes on the first layer in every project. `L0_blend`, `Iron_blend`, `Overhang_blend` print layer 0 with T0 at height 0.2.
+- Ironing: `Iron_blend`, `L0_blend`, `Overhang_blend` ironed once, by T1. Control `Iron_ctrl` unchanged (T0, 309 moves).
+- No regressions: 0 Z flips and no `T8` in all 9 runs (base, ironing, supports, wipe tower, sequential, color change, volume, painted, ordering projects). Sublayer passes 130 -> 124 on the generated project (the 6 removed are the layer-0 passes).
+- Off state: same 2-line timestamp difference to the unpatched build as before.
+
+Open:
+- Ironing coverage on blend regions is lower than on an identical E1 box (287 vs 309 lines in sublayer mode; 309 with the feature off). Possibly flow/spacing looked up with the virtual id (extruder 9). Investigate in step 4.
+- One intermediate run of the fix showed no ironing at all on blend objects; after a rebuild the result above was reproduced in 4 runs. Most likely a stale object file; noted in case it recurs.
