@@ -32,6 +32,7 @@ add_executable(${_TEST_NAME}_tests
 	test_utils.cpp
 	test_voronoi.cpp
 	test_virtual_extruder.cpp
+	test_mixed_sub_layer.cpp
     test_optimizers.cpp
     test_png_io.cpp
     test_surface_mesh.cpp

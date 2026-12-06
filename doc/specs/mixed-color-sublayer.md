@@ -158,7 +158,15 @@ Branching: implementation branches start from `v2.9.7-extended` at or after `74b
 1. (Done) Q1, Q7 and ToolOrdering/emission spikes, see sections 11 and 12.
 2. Config option + Tab UI + validation warnings (no behavior).
 3. `resolve_blend_sublayers()` + DAG ordering + `LayerTools` data, unit tested without G-code.
+   Landed as `Feature/FullSpectrum/MixedSubLayer.{hpp,cpp}` (`MixedSubLayerGroup`, `make_mixed_sub_layer_group`,
+   `enforce_mixed_component_order`) plus `LayerTools::mixed_sub_layer_groups`. The expansion is done inline in
+   `ToolOrdering::collect_extruders` instead of a separate `resolve_blend_sublayers()` pass, and the ordering runs at the
+   end of each layer in `reorder_extruders`. It is inert: the slice-stage remap still runs, so no region reaches
+   `ToolOrdering` with a virtual id and the G-code is unchanged (checked on `sublayer-cases.3mf`).
 4. G-code emission hooks (5.5), AT1-AT7.
+   Also lands here, because each change on its own would print blends wrongly: skipping the remap for layers > 0
+   (5.2), keeping painted virtual ids as their own regions (Q7), and the per-extruder config lookups for blend regions
+   (decide: give the region the top component as its config extruder, or audit every lookup by virtual id).
 5. Downstream fixes (5.6), AT9.
 6. Docs, README note, release notes entry.
 

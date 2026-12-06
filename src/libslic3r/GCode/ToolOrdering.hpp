@@ -18,6 +18,7 @@
 #include <vector>
 #include <cinttypes>
 
+#include "libslic3r/Feature/FullSpectrum/MixedSubLayer.hpp"
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/PrintConfig.hpp"
 
@@ -101,6 +102,10 @@ public:
     unsigned int solid_infill_extruder(const PrintRegion &region) const;
 	// Returns a zero based extruder this eec should be printed with, according to PrintRegion config or extruder_override if overriden.
 	unsigned int extruder(const ExtrusionEntityCollection &extrusions, const PrintRegion &region) const;
+
+    // Mixed color sublayer: blends on this layer that print as one sublayer per component.
+    // Their components are in extruders; see doc/specs/mixed-color-sublayer.md.
+    FullSpectrum::MixedSubLayerGroups mixed_sub_layer_groups;
 
     coordf_t 					print_z	= 0.;
     bool 						has_object = false;

@@ -1,0 +1,55 @@
+#pragma once
+
+// Mixed color sublayer (doc/specs/mixed-color-sublayer.md, sections 5.1, 5.3, 5.4).
+// A blend virtual extruder on a layer is printed as one thin sublayer per component instead of
+// alternating whole layers. This file holds the pure data and ordering logic; ToolOrdering wires it in.
+
+#include <cstddef>
+#include <optional>
+#include <vector>
+
+#include "VirtualExtruder.hpp"
+
+namespace Slic3r::FullSpectrum {
+
+struct MixedSubLayerGroup
+{
+    // The blend's virtual extruder id, 1-based like PrintRegion::source_virtual_extruder_id().
+    unsigned int virtual_extruder_id = 0;
+    // Nominal height of the layer being split.
+    double layer_height = 0.;
+    // Physical extruders, 0-based, ascending. The last one prints on top.
+    std::vector<unsigned int> components;
+    // Sublayer height of each component, same order as components. Sums to layer_height.
+    std::vector<double> sub_heights;
+
+    // Index of a 0-based physical extruder in components, or nullopt if it is not part of this group.
+    std::optional<size_t> component_index(unsigned int extruder_id_0based) const;
+    // Share of a full-layer extrusion that component i prints: sub_heights[i] / layer_height.
+    double flow_ratio(size_t i) const;
+    // Top Z of component i's sublayer, for a layer whose top is print_z.
+    double sub_layer_top_z(double print_z, size_t i) const;
+    // The component that prints last (on top), 0-based.
+    unsigned int top_component() const { return components.back(); }
+};
+
+using MixedSubLayerGroups = std::vector<MixedSubLayerGroup>;
+
+// Build the group for a blend on a layer of the given height. Components outside 1..num_physical_extruders
+// or with a ratio <= 0 are dropped, repeated extruders are merged and ratios are normalized.
+// Returns nullopt for a gradient, or when fewer than two components remain (nothing to split).
+std::optional<MixedSubLayerGroup> make_mixed_sub_layer_group(
+    const VirtualExtruder &virtual_extruder, double layer_height, unsigned int num_physical_extruders);
+
+// Find the group of a virtual extruder for a layer height, or nullptr.
+// Objects with different layer heights can share a print_z, so the height is part of the key.
+const MixedSubLayerGroup *find_mixed_sub_layer_group(
+    const MixedSubLayerGroups &groups, unsigned int virtual_extruder_id, double layer_height);
+
+// Reorder extruders (1-based, as in ToolOrdering::reorder_extruders) so that inside every group the
+// components print in ascending order. Among the extruders that are free to go next, the one earliest in
+// the current order goes first, so the optimizer's choice is kept wherever the constraint allows.
+// Extruders that are not components keep their relative order.
+void enforce_mixed_component_order(std::vector<unsigned int> &extruders_1based, const MixedSubLayerGroups &groups);
+
+} // namespace Slic3r::FullSpectrum

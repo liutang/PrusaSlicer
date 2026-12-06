@@ -1,0 +1,128 @@
+#include "MixedSubLayer.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <map>
+#include <queue>
+#include <set>
+#include <utility>
+
+namespace Slic3r::FullSpectrum {
+
+std::optional<size_t> MixedSubLayerGroup::component_index(unsigned int extruder_id_0based) const
+{
+    const auto it = std::find(components.begin(), components.end(), extruder_id_0based);
+    if (it == components.end())
+        return std::nullopt;
+    return size_t(it - components.begin());
+}
+
+double MixedSubLayerGroup::flow_ratio(size_t i) const
+{
+    assert(i < sub_heights.size() && layer_height > 0.);
+    return sub_heights[i] / layer_height;
+}
+
+double MixedSubLayerGroup::sub_layer_top_z(double print_z, size_t i) const
+{
+    assert(i < sub_heights.size());
+    // The top sublayer ends exactly at print_z, without summing rounding error.
+    if (i + 1 == sub_heights.size())
+        return print_z;
+    double z = print_z - layer_height;
+    for (size_t k = 0; k <= i; ++k)
+        z += sub_heights[k];
+    return z;
+}
+
+std::optional<MixedSubLayerGroup> make_mixed_sub_layer_group(
+    const VirtualExtruder &virtual_extruder, double layer_height, unsigned int num_physical_extruders)
+{
+    if (virtual_extruder.type() != VirtualExtruder::Type::Blend || !(layer_height > 0.))
+        return std::nullopt;
+
+    // 1-based physical id -> summed ratio; std::map keeps the ids ascending.
+    std::map<unsigned int, double> ratios;
+    for (const VirtualExtruderComponent &component : virtual_extruder.components)
+        if (component.extruder_id >= 1 && component.extruder_id <= num_physical_extruders
+            && std::isfinite(component.ratio) && component.ratio > 0.)
+            ratios[component.extruder_id] += component.ratio;
+    if (ratios.size() < 2)
+        return std::nullopt;
+
+    double total = 0.;
+    for (const auto &[id, ratio] : ratios)
+        total += ratio;
+
+    MixedSubLayerGroup group;
+    group.virtual_extruder_id = virtual_extruder.id;
+    group.layer_height        = layer_height;
+    for (const auto &[id, ratio] : ratios) {
+        group.components.push_back(id - 1);
+        group.sub_heights.push_back(layer_height * ratio / total);
+    }
+    return group;
+}
+
+const MixedSubLayerGroup *find_mixed_sub_layer_group(
+    const MixedSubLayerGroups &groups, unsigned int virtual_extruder_id, double layer_height)
+{
+    for (const MixedSubLayerGroup &group : groups)
+        if (group.virtual_extruder_id == virtual_extruder_id && std::abs(group.layer_height - layer_height) < 1e-6)
+            return &group;
+    return nullptr;
+}
+
+void enforce_mixed_component_order(std::vector<unsigned int> &extruders_1based, const MixedSubLayerGroups &groups)
+{
+    if (groups.empty() || extruders_1based.size() < 2)
+        return;
+
+    const size_t n = extruders_1based.size();
+    std::map<unsigned int, size_t> position;
+    for (size_t i = 0; i < n; ++i)
+        position.emplace(extruders_1based[i], i);
+    if (position.size() != n)
+        return; // duplicates: not expected after sort_remove_duplicates, leave the order alone
+
+    // Edges between consecutive components of every group, both present on this layer.
+    std::set<std::pair<size_t, size_t>> edges;
+    std::vector<std::vector<size_t>>    successors(n);
+    std::vector<size_t>                 in_degree(n, 0);
+    for (const MixedSubLayerGroup &group : groups)
+        for (size_t k = 0; k + 1 < group.components.size(); ++k) {
+            const auto from = position.find(group.components[k] + 1);
+            const auto to   = position.find(group.components[k + 1] + 1);
+            if (from == position.end() || to == position.end())
+                continue;
+            if (edges.emplace(from->second, to->second).second) {
+                successors[from->second].push_back(to->second);
+                ++in_degree[to->second];
+            }
+        }
+    if (edges.empty())
+        return;
+
+    // Kahn's algorithm; the ready extruder that is earliest in the current order goes first.
+    std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> ready;
+    for (size_t i = 0; i < n; ++i)
+        if (in_degree[i] == 0)
+            ready.push(i);
+    std::vector<unsigned int> sorted;
+    sorted.reserve(n);
+    while (!ready.empty()) {
+        const size_t i = ready.top();
+        ready.pop();
+        sorted.push_back(extruders_1based[i]);
+        for (size_t next : successors[i])
+            if (--in_degree[next] == 0)
+                ready.push(next);
+    }
+    // Components are ascending in every group, so the edges can not form a cycle.
+    assert(sorted.size() == n);
+    if (sorted.size() == n)
+        extruders_1based = std::move(sorted);
+}
+
+} // namespace Slic3r::FullSpectrum
