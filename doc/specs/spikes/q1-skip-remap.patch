@@ -1,0 +1,35 @@
+diff --git a/src/libslic3r/PrintObjectSlice.cpp b/src/libslic3r/PrintObjectSlice.cpp
+index d13251e8ae..6994ef2b28 100644
+--- a/src/libslic3r/PrintObjectSlice.cpp
++++ b/src/libslic3r/PrintObjectSlice.cpp
+@@ -991,13 +991,29 @@ void PrintObject::slice_volumes()
+         apply_fuzzy_skin_segmentation(*this, [print]() { print->throw_if_canceled(); });
+     }
+ 
+-    if (!m_print->virtual_extruders().empty()) {
++    // SPIKE(Q1): SPIKE_SKIP_REMAP=1 keeps virtual-region slices in their own region (Option A).
++    if (!m_print->virtual_extruders().empty() && !std::getenv("SPIKE_SKIP_REMAP")) {
+         FullSpectrum::remap_virtual_region_slices_to_physical(
+             *this,
+             m_print->num_physical_extruders(),
+             m_print->virtual_extruders()
+         );
+     }
++    if (std::getenv("SPIKE_DUMP")) {
++        for (size_t li : {size_t(0), size_t(1), size_t(2), size_t(20), size_t(21)}) {
++            if (li >= this->layer_count()) break;
++            const Layer *l = this->get_layer(int(li));
++            for (int ri = 0; ri < l->region_count(); ++ri) {
++                const LayerRegion *lr = l->get_region(ri);
++                if (lr->slices().empty()) continue;
++                double area = 0; for (const Surface &sf : lr->slices().surfaces) area += unscaled(unscaled(sf.expolygon.area()));
++                const PrintRegionConfig &c = lr->region().config();
++                const auto sv = lr->region().source_virtual_extruder_id();
++                fprintf(stderr, "SPIKE layer %zu region %d slice_area %.1f perim_ext %d infill_ext %d source_virtual %d\n",
++                        li, ri, area, c.perimeter_extruder.value, c.infill_extruder.value, sv ? int(*sv) : -1);
++            }
++        }
++    }
+ 
+     if (m_config.interlocking_beam) {
+         BOOST_LOG_TRIVIAL(debug) << "Slicing volumes - Applying multi-material interlocking";

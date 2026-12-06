@@ -1,0 +1,213 @@
+# Spec: Mixed color sublayer
+
+Status: DRAFT (no implementation yet)
+Target: PrusaSlicer 2.9.7 Extended (this fork)
+References: Bambu Studio `master` (origin of the feature), OrcaSlicer `main` (port by Ian Bassi, Aug 2026)
+
+## 1. Summary
+
+Add a process setting **Mixed color sublayer** (`mixed_color_sublayer`). When on, a layer that is printed with a
+FullSpectrum virtual extruder (blend) is not assigned to one physical extruder. It is split into one thin
+sublayer per component, each printed at a fractional Z with proportionally scaled flow:
+
+```
+blend 75% T0 + 25% T1, nominal layer Z 0.60 -> 0.80 (lh = 0.20)
+  T0: z = 0.75, height 0.15, flow x 0.75
+  toolchange
+  T1: z = 0.80, height 0.05, flow x 0.25
+```
+
+Both sublayers share the same XY contour, so shallow slopes show no stripes and flat tops show the blended color.
+When off, behavior is unchanged from today (one whole component per layer, cycle from `VirtualExtruder::build_sequence`).
+
+Primary hardware: Bondtech INDX 8T (toolchanger, off-bed purge, wipe tower disabled). Other multi-tool printers are secondary.
+
+## 2. Goals / non-goals
+
+Goals (v1)
+- G1. Blend-type virtual extruders (2..`MAX_BLEND_COMPONENTS` components) split into sublayers with correct Z, flow and height.
+- G2. Perimeters, infill, ironing and supports of a blend region are generated once (whole), then emitted per component.
+- G3. Tool order inside a layer honors component order (see 5.4) and minimizes toolchanges across regions.
+- G4. Preview, G-code time estimate, filament usage per physical extruder, and cooling/pressure equalizer remain correct.
+- G5. Off state is bit-identical to current output.
+- G6. Project round-trip: setting stored in 3MF/config bundles, old projects load with it off.
+
+Non-goals (v1, deferred)
+- Gradient virtual extruders (Z-varying ratios, curves, per-part gradients). Bambu: ~400 of ~600 lines of `resolve_mixed_filaments`.
+- Wipe tower support for sublayers (require wipe tower off when the setting is on and the printer is multi-extruder, warn).
+- Adaptive layer height ("swallowed" layers). v1 uses the object layer height as `lh`; see open question Q4.
+- Spiral vase combination, sequential printing (warn and ignore the setting).
+- SLA, single-extruder multi-material (MMU) printers: setting hidden.
+
+## 3. Reference behavior (what we copy, and where we differ)
+
+Bambu/Orca algorithm (`ToolOrdering::resolve_mixed_filaments`, `GCode.cpp` sublayer block):
+
+1. For each layer and each mixed slot on it (layer index > 0): `sub_h[k] = ratio[k] * lh`.
+2. Components sorted by physical ID ascending, so the highest ID prints last (top surface). Gradient is the only exception.
+3. Emit order per component k: `sub_z = print_z - lh + sum(sub_h[0..k-1]) + sub_h[k]`; `flow_scale = sub_h[k] / lh`; reported path height = `sub_h[k]`.
+4. First layer is never split (bed adhesion).
+5. Component order across the layer is enforced by a DAG topological sort (`enforce_mixed_component_order`) over the optimizer's extruder order.
+6. Off path: deficit round-robin with ratios snapped to simple fractions.
+
+Differences from reference
+- D1. Virtual extruders here are FullSpectrum `VirtualExtruder` objects with `components[{extruder_id, ratio}]`, not "mixed filament slots" with string-encoded config. Reuse them; add no `filament_mixed_*` options.
+- D2. Prusa 2.9 G-code path is `ExtrusionOrder::get_extrusions` -> `ExtruderExtrusions` -> `GCodeGenerator::extrude_slices`, not Orca's `ObjectByExtruder` loop. Orca's block is a design reference, not code to paste.
+- D3. Ratio quantization: sublayer mode uses exact ratios (no snapping); off mode keeps current FullSpectrum quantization.
+
+## 4. User-facing behavior
+
+- Setting `mixed_color_sublayer` (bool, default false), Print Settings > Layers and perimeters (next to layer height), simple mode, shown only when the project has at least one blend virtual extruder and the printer has more than one extruder.
+- Tooltip: "Split layers that use a mixed filament into thin sublayers, one per component, instead of alternating whole layers."
+- Validation warnings (non-blocking): wipe tower enabled; sequential printing; spiral vase; any gradient virtual extruder used (it keeps today's per-layer behavior); layer height times smallest ratio below the minimum printable height (Q3).
+- Preview: the legend/color of a blend region is unchanged. Layer slider shows nominal layers only (no extra layers per sublayer).
+- G-code: a `;MIXED_SUBLAYER` comment precedes each sublayer pass (debug aid, also used by tests).
+
+## 5. Design
+
+### 5.1 Data
+
+- Print config: add `mixed_color_sublayer` (`ConfigOptionBool`) to `PrintConfig` / print preset keys. No new filament-level keys.
+- `LayerTools` gains `std::vector<MixedSubLayerGroup> mixed_sub_layer_groups` with: `virtual_extruder_id`, `layer_height`, `components` (0-based physical, sorted ascending), `sub_heights`.
+- `PrintRegion::source_virtual_extruder_id()` already tags regions that came from a virtual extruder. It is the join key between regions and groups.
+
+### 5.2 Slicing stage (Q1 resolved by spike, see section 11)
+
+Today `remap_virtual_extruders_to_physical` (`PrintObjectSlice.cpp` ~625, painted segmentation) and
+`remap_virtual_region_slices_to_physical` (~994, volume regions) move the blend area of each layer into the
+`LayerRegion` of one physical extruder and merge it (`closing_ex`) with whatever that region already holds.
+
+Decision: **Option A**. In sublayer mode, for layers with index > 0, do not run the remap for blend regions.
+The blend area stays in its own `PrintRegion`, which already carries `source_virtual_extruder_id()` and whose
+perimeter/infill extruders equal the virtual id (> `num_physical_extruders`). Perimeters and infill are then
+generated once for the whole blend area. Layer 0 keeps the current remap.
+
+Option B (send the blend area to one canonical physical region) is rejected: the blend area merges with the genuine
+region of that physical extruder and the two can no longer be told apart (spike: 367 mm2 blend + 367 mm2 real = 734 mm2 in one region).
+
+Consequence: `ToolOrdering` sees the virtual id directly in `collect_extruders` and expands it (5.3). Without that
+expansion the virtual id leaks into the G-code as a tool that does not exist (spike: `T8` on an 8-tool printer).
+
+### 5.3 Tool ordering
+
+In `ToolOrdering` after `collect_extruders`, add `resolve_blend_sublayers()`:
+for every layer with index > 0 and every region with `source_virtual_extruder_id`, create the group, replace the
+canonical extruder with all components in `layer_tools.extruders`, keep `sort_remove_duplicates` semantics.
+Existing flush/toolchange optimization then runs on the expanded set.
+
+### 5.4 Order constraint
+
+Within a layer, component order must be `c0 -> c1 -> ...` (ascending ID) per group. Implement as a DAG topological
+sort that prefers the optimizer's original position (port of `enforce_mixed_component_order`; ~80 lines, self-contained).
+Conflicts between groups (a before b in one, b before a in another) are impossible with ascending-ID ordering.
+
+### 5.5 G-code emission
+
+In `process_layer`, for each `ExtruderExtrusions` whose extruder is a component of a group on this layer:
+
+1. Set `m_sub_layer_flow_ratio = sub_h / lh`, `m_sub_layer_height = sub_h`, `m_sub_z = sub_z`.
+2. Emit the group's region extrusions (perimeters, infill, ironing, plus support if the support extruder is the virtual one) with `get_extrusions` filtered to regions tagged with the virtual id.
+3. Hook points:
+   - `extrude_smooth_path`: `e_per_mm = e_per_mm3 * mm3_per_mm * m_sub_layer_flow_ratio`; `path_attr.height = m_sub_layer_height` for the `;HEIGHT:` tag.
+   - Travel/first-point Z: replace `m_last_layer_z` (`GCode.cpp` ~3513, ~3757) with the active sublayer Z, using the existing `height_fraction` machinery.
+   - Reset ratio/height/Z after the group; restore `m_last_layer_z` to the nominal `print_z` so the next layer's Z and `;LAYER_CHANGE` are unaffected.
+4. Volumetric speed caps (`general_volumetric_cap`, `filament_volumetric_cap`) use the scaled `mm3_per_mm`, so sublayer speeds are not slowed.
+
+### 5.6 Downstream consumers (must be checked)
+
+- `GCodeProcessor`: layer detection by `;LAYER_CHANGE` / `;Z:` only; sublayer Z must not create layers. Per-extruder usage must use scaled E.
+- `CoolingBuffer` / `PressureEqualizer`: per-layer time and per-extrusion width/height assumptions.
+- Time estimator: toolchange count rises; confirm tool change time per toolchange is applied.
+- Binary G-code (`.bgcode`) metadata: filament mm/cm3/g per extruder.
+
+## 6. Config and project compatibility
+
+- `mixed_color_sublayer` stored in print presets and 3MF config; missing key means false.
+- No change to the FullSpectrum 3MF virtual extruder serialization in v1.
+- Presets shipped with the fork: leave default false. No profile edits.
+
+## 7. Testing / acceptance criteria
+
+Automated (Catch2 in `tests/`, plus a script reusing the checks of `prusa-sublayer-mix/test/verify_gcode.py`):
+
+- AT1. Off: G-code for the existing blend test models is byte-identical to the current build.
+- AT2. 75/25 blend, 0.20 layer, layer index 3: two passes; z = 0.60+0.15 and 0.60+0.20 (within 1e-4); E ratio between passes 3:1 (+-1%).
+- AT3. Sum of sublayer heights equals nominal layer height; sum of E per layer equals the single-tool E of the same region.
+- AT4. Layer 0 is unsplit.
+- AT5. Tool order: lower ID before higher ID in every split layer; no extra toolchanges versus the minimum for single-region prints.
+- AT6. Z never decreases within a layer and the next layer's first Z is its own nominal range.
+- AT7. 3 components sum to 100%; ratios 1/3 each produce equal heights.
+- AT8. Wipe tower on + sublayer on emits the warning and still slices.
+- AT9. Per-extruder filament usage in the G-code footer matches a sum over extrusions.
+- AT10. 3MF round trip keeps the setting; an old 3MF loads with it off.
+
+Manual: slice the `SublayerMix_5Band_Demo` project on the INDX 8T profile, inspect preview, print a test cube with a shallow slope in two colors.
+
+## 8. Risks
+
+- R1. Slice-stage change (5.2) touches region merging; perimeters/infill caches in `PrintApply` may invalidate wrongly. Mitigation: make the remap mode part of the region hash.
+- R2. Toolchange explosion on 8-tool INDX (up to N components x layers). Mitigation: order passes across regions to minimize changes; document expected count.
+- R3. Thin sublayers below extrusion limits (ratio x lh below ~0.04 mm at 0.4 nozzle) cause under-extrusion. Mitigation: clamp or warn (Q3).
+- R4. Upstream merge friction: changes in `GCode.cpp` and `PrintObjectSlice.cpp` are in hot files. Keep new logic in `Feature/FullSpectrum/` and add thin hooks.
+- R5. Licensing: Bambu/Orca code is AGPL-3.0, same as PrusaSlicer, so porting is permitted. Keep attribution in file headers.
+
+## 9. Implementation plan (each step lands with its tests)
+
+1. (Done) Q1 and Q7 spikes, see section 11.
+2. Config option + Tab UI + validation warnings (no behavior).
+3. `resolve_blend_sublayers()` + DAG ordering + `LayerTools` data, unit tested without G-code.
+4. G-code emission hooks (5.5), AT1-AT7.
+5. Downstream fixes (5.6), AT9.
+6. Docs, README note, release notes entry.
+
+## 10. Open questions
+
+- Q1. RESOLVED: Option A, see 5.2 and section 11.
+- Q2. Support interface with a virtual extruder: print per component, or only with the top component?
+- Q3. Minimum sublayer height: hard clamp (e.g. 0.04 mm), or warn only? Per-printer value?
+- Q4. Adaptive layer height: support in v1 by deriving `lh` from the object layer, or block the combination? Bambu master has a dedicated "swallowed layer" mechanism; Orca main does not yet.
+- Q5. Should sublayer ordering ever put the dominant component on top (Bambu gradient special case), or always highest ID on top?
+- Q6. Does `;MIXED_SUBLAYER` conflict with any existing post-processing script tags?
+- Q7. RESOLVED: painted blends work with Option A using three small changes, see section 11.
+
+## 11. Spike results (Q1)
+
+Setup: `doc/specs/spikes/q1-virtual-extruder-test.3mf` (the 5-band demo with one strip volume assigned to virtual extruder 9 = 75% E1 + 25% E2),
+`doc/specs/spikes/q1-skip-remap.patch` (env gate `SPIKE_SKIP_REMAP=1` for the volume-region remap plus a per-layer region dump `SPIKE_DUMP=1`). CLI slice with the patched build.
+
+Layer 2 regions (area in mm2, perimeter extruder, source virtual id):
+
+| Mode | Regions |
+|---|---|
+| Current (remap) | E1 367, E7 367, E8 367, **E2 734 (blend merged into real E2 region)** |
+| Skip remap | E1 367, **E9 367 (source_virtual 9)**, E7 367, E8 367, E2 367 |
+
+Findings
+- F1. The remap destroys the identity of the blend area by merging it into a physical region. Option B cannot work.
+- F2. With the remap skipped the blend area is its own region and slicing completes without error.
+- F3. The region keeps `perimeter_extruder = infill_extruder = 9`, so `ToolOrdering` can detect it with `is_virtual_extruder`.
+- F4. Without a ToolOrdering expansion the G-code references `T8` (non-existent tool); GCodeProcessor logs "invalid toolchange".
+- F5. Not tested: layer-0 handling, support interface, and the G-code side.
+- Build note: `build/` was stale (full libslic3r rebuild, ~15 minutes on 12 cores); incremental rebuilds after that take seconds to a minute.
+
+### Q7 spike: painted blends
+
+Setup: `doc/specs/spikes/q7-virtual-extruder-painted-test.3mf` (two strips painted with MM segmentation: one with virtual extruder 9, one with real E2),
+`doc/specs/spikes/q7-painted-skip-remap.patch` (cumulative on top of the Q1 gate; `SPIKE_SKIP_REMAP=1`).
+
+Three changes were enough to keep painted blend areas as their own region:
+1. `PrintApply.cpp` (~1644): keep virtual ids in `painting_extruders` next to the expanded physical ids (the physical ones are still needed for layer 0).
+2. `PrintApply.cpp` (~1109): create the painted region for a virtual id with `source_virtual_extruder_id` set (`get_create_region(cfg, source_virtual)`).
+3. `PrintObjectSlice.cpp`: skip `remap_virtual_extruders_to_physical` (~625) and size `by_extruder` in the MM split loop from the segmentation (`segmentation.front().size()`), not from `nozzle_diameter.size()`, so the virtual slots are visited.
+
+Layer 2 areas (mm2):
+
+| Region | Current (remap) | Option A |
+|---|---|---|
+| E6 | 342.2 | 327.1 |
+| E2 | 432.1 | 407.2 |
+| **E9 (virtual, own region)** | none | **40.0** |
+
+The blend area (40.0) equals what left E6 (15.1) and E2 (24.9). Layer 1 shows the same. The virtual region carries `source_virtual 9`, extruder 9. Same `T8` leak as Q1 without ToolOrdering expansion.
+
+Caveats: the loop in `PrintObjectSlice.cpp` assumes a PaintedRegion exists for every non-empty segmentation slot (only an `assert` guards it), so when sublayer mode is on every virtual slot that can appear must get a PaintedRegion (also for painted regions inside layer ranges and for modifiers). Layer 0 must still remap (needs the physical regions kept in change 1).

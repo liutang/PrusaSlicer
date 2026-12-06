@@ -1,0 +1,105 @@
+diff --git a/src/libslic3r/PrintApply.cpp b/src/libslic3r/PrintApply.cpp
+index 49753ecdc6..8480bc0f51 100644
+--- a/src/libslic3r/PrintApply.cpp
++++ b/src/libslic3r/PrintApply.cpp
+@@ -32,6 +32,7 @@
+ #include "libslic3r/TriangleSelector.hpp"
+ #include "libslic3r/libslic3r.h"
+ #include "libslic3r/CustomParametersHandling.hpp"
++#include <cstdlib>
+ #include "libslic3r/Feature/FullSpectrum/VirtualExtruder.hpp"
+ 
+ using Slic3r::FullSpectrum::VirtualExtruder;
+@@ -1106,7 +1107,10 @@ static PrintObjectRegions* generate_print_object_regions(
+                     cfg.perimeter_extruder.value    = painted_extruder_id;
+                     cfg.solid_infill_extruder.value = painted_extruder_id;
+                     cfg.infill_extruder.value       = painted_extruder_id;
+-                    layer_range.painted_regions.push_back({ painted_extruder_id, parent_region_id, get_create_region(std::move(cfg))});
++                    std::optional<unsigned int> sv;
++                    if (painted_extruder_id > num_physical_extruders && FullSpectrum::is_virtual_extruder(painted_extruder_id, virtual_extruders))
++                        sv = painted_extruder_id;
++                    layer_range.painted_regions.push_back({ painted_extruder_id, parent_region_id, get_create_region(std::move(cfg), sv)});
+                 }
+         // Sort the regions by parent region::print_object_region_id() and extruder_id to help the slicing algorithm when applying MM segmentation.
+         std::sort(layer_range.painted_regions.begin(), layer_range.painted_regions.end(), [&layer_range](auto &l, auto &r) {
+@@ -1641,7 +1645,15 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
+ 
+             // Expand virtual extruder IDs to their physical components.
+             // PaintedRegions will be created only for physical extruder IDs.
+-            painting_extruders = expand_virtual_extruders_1based(painting_extruders, virtual_extruders);
++            {   // SPIKE(Q7): with SPIKE_SKIP_REMAP keep the virtual ids as painted regions too.
++                std::vector<unsigned int> virtual_ids;
++                for (unsigned int id : painting_extruders)
++                    if (FullSpectrum::is_virtual_extruder(id, virtual_extruders))
++                        virtual_ids.push_back(id);
++                painting_extruders = expand_virtual_extruders_1based(painting_extruders, virtual_extruders);
++                if (std::getenv("SPIKE_SKIP_REMAP"))
++                    painting_extruders.insert(painting_extruders.end(), virtual_ids.begin(), virtual_ids.end());
++            }
+         }
+         if (model_object_status.print_object_regions_status == ModelObjectStatus::PrintObjectRegionsStatus::Valid) {
+             // Verify that the trafo for regions & volume bounding boxes thus for regions is still applicable.
+diff --git a/src/libslic3r/PrintObjectSlice.cpp b/src/libslic3r/PrintObjectSlice.cpp
+index d13251e8ae..70cad67177 100644
+--- a/src/libslic3r/PrintObjectSlice.cpp
++++ b/src/libslic3r/PrintObjectSlice.cpp
+@@ -23,6 +23,8 @@
+ #include "ShortestPath.hpp"
+ #include "admesh/stl.h"
+ #include "libslic3r/Feature/Interlocking/InterlockingGenerator.hpp"
++#include <cstdlib>
++#include <cstdio>
+ #include "libslic3r/Feature/FullSpectrum/VirtualExtruder.hpp"
+ #include "libslic3r/BoundingBox.hpp"
+ #include "libslic3r/ExPolygon.hpp"
+@@ -622,7 +624,7 @@ void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_can
+     std::vector<std::vector<ExPolygons>> segmentation = multi_material_segmentation_by_painting(print_object, throw_on_cancel);
+     assert(segmentation.size() == print_object.layer_count());
+ 
+-    if (!print_object.print()->virtual_extruders().empty()) {
++    if (!print_object.print()->virtual_extruders().empty() && !std::getenv("SPIKE_SKIP_REMAP")) {
+         std::vector<double> print_z_per_layer(segmentation.size());
+         for (size_t layer_id = 0; layer_id < segmentation.size(); ++layer_id) {
+             print_z_per_layer[layer_id] = print_object.get_layer(int(layer_id))->print_z;
+@@ -642,7 +644,8 @@ void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_can
+             const auto  &layer_ranges   = print_object.shared_regions()->layer_ranges;
+             double       z              = print_object.get_layer(int(range.begin()))->slice_z;
+             auto         it_layer_range = layer_range_first(layer_ranges, z);
+-            const size_t num_extruders = print_object.print()->config().nozzle_diameter.size();
++            size_t num_extruders = print_object.print()->config().nozzle_diameter.size();
++            if (std::getenv("SPIKE_SKIP_REMAP") && !segmentation.empty()) num_extruders = std::max(num_extruders, segmentation.front().size());
+ 
+             struct ByExtruder {
+                 ExPolygons  expolygons;
+@@ -991,7 +994,7 @@ void PrintObject::slice_volumes()
+         apply_fuzzy_skin_segmentation(*this, [print]() { print->throw_if_canceled(); });
+     }
+ 
+-    if (!m_print->virtual_extruders().empty()) {
++    if (!m_print->virtual_extruders().empty() && !std::getenv("SPIKE_SKIP_REMAP")) {
+         FullSpectrum::remap_virtual_region_slices_to_physical(
+             *this,
+             m_print->num_physical_extruders(),
+@@ -999,6 +1002,22 @@ void PrintObject::slice_volumes()
+         );
+     }
+ 
++    if (std::getenv("SPIKE_DUMP")) {
++        for (size_t li : {size_t(0), size_t(1), size_t(2), size_t(20), size_t(21)}) {
++            if (li >= this->layer_count()) break;
++            const Layer *l = this->get_layer(int(li));
++            for (int ri = 0; ri < l->region_count(); ++ri) {
++                const LayerRegion *lr = l->get_region(ri);
++                if (lr->slices().empty()) continue;
++                double area = 0; for (const Surface &sf : lr->slices().surfaces) area += unscaled(unscaled(sf.expolygon.area()));
++                const PrintRegionConfig &c = lr->region().config();
++                const auto sv = lr->region().source_virtual_extruder_id();
++                fprintf(stderr, "SPIKE layer %zu region %d slice_area %.1f perim_ext %d infill_ext %d source_virtual %d\n",
++                        li, ri, area, c.perimeter_extruder.value, c.infill_extruder.value, sv ? int(*sv) : -1);
++            }
++        }
++    }
++
+     if (m_config.interlocking_beam) {
+         BOOST_LOG_TRIVIAL(debug) << "Slicing volumes - Applying multi-material interlocking";
+         InterlockingGenerator::generate_interlocking_structure(*this);
