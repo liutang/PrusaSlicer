@@ -153,6 +153,8 @@ Manual: slice the `SublayerMix_5Band_Demo` project on the INDX 8T profile, inspe
 
 ## 9. Implementation plan (each step lands with its tests)
 
+Branching: implementation branches start from `v2.9.7-extended` at or after `74bfc49c92` (PR #24, the gradient fix), so they include the bounds-checked ironing lookup and the gradient range fix.
+
 1. (Done) Q1, Q7 and ToolOrdering/emission spikes, see sections 11 and 12.
 2. Config option + Tab UI + validation warnings (no behavior).
 3. `resolve_blend_sublayers()` + DAG ordering + `LayerTools` data, unit tested without G-code.
@@ -312,6 +314,6 @@ The undefined behavior also explains the earlier run where blend objects were no
 Clean build of `v2.9.7-extended` (no spike code), `doc/specs/spikes/gradient-short-range.3mf` with ironing, 3 runs:
 - Every run emits 19 toolchanges to `T8`, a tool that does not exist; GCodeProcessor logs "invalid toolchange" 19 times.
 - Ironing is non-deterministic: run 1 ironed the out-of-range region at width 1.50043, runs 2 and 3 did not iron it at all.
-This is independent of the sublayer feature and should be fixed in the release (resolve out-of-range gradient layers to a physical extruder, and use `get_at()` in `make_ironing`).
+This is independent of the sublayer feature. **Fixed in the release** by [liutang/PrusaSlicer#24](https://github.com/liutang/PrusaSlicer/pull/24) (commit `74bfc49c92`): out-of-range gradient layers hold the first/last stop's extruder, and `make_ironing` uses `get_at()`. Because of that, the `Fill.cpp` hunk of `fix-ironing-width-full.patch` no longer applies (it is already in the base); the other spike patches apply cleanly on top of the fix.
 
 Implementation rule for the sublayer feature: a blend region must not hand its virtual id to per-extruder config lookups. Options: give the region the top component as its config extruder and keep the identity only in `source_virtual_extruder_id()`, or audit every lookup. Decide in step 3.
