@@ -420,7 +420,8 @@ void ToolOrdering::reorder_extruders(unsigned int last_extruder_id)
         // 1 based index
         ++ last_extruder_id;
 
-    for (LayerTools &lt : m_layer_tools) {
+    for (size_t layer_idx = 0; layer_idx < m_layer_tools.size(); ++ layer_idx) {
+        LayerTools &lt = m_layer_tools[layer_idx];
         // Extruders in lt.extruders are already sorted.
 
         if (lt.extruders.empty())
@@ -468,6 +469,20 @@ void ToolOrdering::reorder_extruders(unsigned int last_extruder_id)
 
             // Mixed color sublayer: the components of each blend print in ascending order, highest on top.
             FullSpectrum::enforce_mixed_component_order(lt.extruders, lt.mixed_sub_layer_groups);
+
+            // The blend order makes each layer end with a top component, which often can not start the next layer.
+            // End instead with an extruder the next layer can start with, if there is one.
+            if (layer_idx + 1 < m_layer_tools.size() &&
+                (m_print_config_ptr == nullptr || m_print_config_ptr->toolchange_ordering == ToolChangeOrderingType::Optimized)) {
+                const LayerTools &next = m_layer_tools[layer_idx + 1];
+                if (! lt.mixed_sub_layer_groups.empty() || ! next.mixed_sub_layer_groups.empty()) {
+                    // Keep the first extruder first, if it is the loaded one or it has to start the layer.
+                    const bool keep_first = lt.extruders.front() == last_extruder_id || lt.extruder_needed_for_color_changer != 0 ||
+                        (layer_idx == 0 && m_print_config_ptr && m_print_config_ptr->wipe_tower);
+                    FullSpectrum::end_with_next_layer_start(lt.extruders, lt.mixed_sub_layer_groups, next.extruders,
+                                                            next.mixed_sub_layer_groups, keep_first);
+                }
+            }
         }
         last_extruder_id = lt.extruders.back();
     }

@@ -61,4 +61,14 @@ const MixedSubLayerGroup *find_mixed_sub_layer_group(const MixedSubLayerGroups &
 // Extruders that are not components keep their relative order.
 void enforce_mixed_component_order(std::vector<unsigned int> &extruders_1based, const MixedSubLayerGroups &groups);
 
+// One layer lookahead, applied after enforce_mixed_component_order. If the layer does not end with an extruder the
+// next layer can start with, move one that can to the end, so the next layer starts without a tool change. An
+// extruder can start the next layer if it prints there and is not above another component of a group there. It can
+// go last here if it is not below another component of a group here. The first extruder stays first if keep_first is
+// set (it is the loaded one, or needed first for another reason). The relative order of the others is kept.
+// Extruders are 1-based; a 0 ("don't care") in the next layer is ignored.
+void end_with_next_layer_start(std::vector<unsigned int> &extruders_1based, const MixedSubLayerGroups &groups,
+                               const std::vector<unsigned int> &next_extruders_1based, const MixedSubLayerGroups &next_groups,
+                               bool keep_first);
+
 } // namespace Slic3r::FullSpectrum

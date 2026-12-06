@@ -134,3 +134,55 @@ TEST_CASE("Component order inside a blend is enforced", "[MixedSubLayer]")
         CHECK(extruders == std::vector<unsigned int>{3, 1, 2, 4});
     }
 }
+
+TEST_CASE("A layer ends with an extruder the next layer can start with", "[MixedSubLayer]")
+{
+    // The hedgehog case: blends 2+4 and 3+4, with plain extruder 1 on the same layers.
+    const MixedSubLayerGroups groups{*make_mixed_sub_layer_group(blend(9, {{2, 0.5}, {4, 0.5}}), 0.15, 8),
+                                     *make_mixed_sub_layer_group(blend(10, {{3, 0.5}, {4, 0.5}}), 0.15, 8)};
+    const std::vector<unsigned int> next{1, 2, 3, 4};
+    SECTION("a free extruder moves from the front to the end") {
+        // 4 was loaded but can not go first, so 1 is first only because it is free.
+        std::vector<unsigned int> extruders{1, 2, 3, 4};
+        end_with_next_layer_start(extruders, groups, next, groups, false);
+        CHECK(extruders == std::vector<unsigned int>{2, 3, 4, 1});
+    }
+    SECTION("the loaded extruder stays first") {
+        std::vector<unsigned int> extruders{1, 2, 3, 4};
+        end_with_next_layer_start(extruders, groups, next, groups, true);
+        CHECK(extruders == std::vector<unsigned int>{1, 2, 3, 4});
+    }
+    SECTION("a good last extruder is kept") {
+        std::vector<unsigned int> extruders{2, 3, 4, 1};
+        end_with_next_layer_start(extruders, groups, next, groups, false);
+        CHECK(extruders == std::vector<unsigned int>{2, 3, 4, 1});
+    }
+    SECTION("a component below another one on this layer can not go last") {
+        std::vector<unsigned int> extruders{2, 3, 4};
+        end_with_next_layer_start(extruders, groups, {2, 3, 4}, groups, false);
+        CHECK(extruders == std::vector<unsigned int>{2, 3, 4});
+    }
+    SECTION("an extruder that is not on the next layer is not moved") {
+        std::vector<unsigned int> extruders{1, 2, 3, 4};
+        end_with_next_layer_start(extruders, groups, {2, 3, 4}, groups, false);
+        CHECK(extruders == std::vector<unsigned int>{1, 2, 3, 4});
+    }
+    SECTION("an extruder above another component on the next layer can not start it") {
+        // 3 is free here, but on the next layer it is above 2, so 2 has to end this layer.
+        const MixedSubLayerGroups next_groups{*make_mixed_sub_layer_group(blend(11, {{2, 0.5}, {3, 0.5}}), 0.15, 8)};
+        std::vector<unsigned int> extruders{2, 1, 3};
+        end_with_next_layer_start(extruders, {}, {2, 3}, next_groups, false);
+        CHECK(extruders == std::vector<unsigned int>{1, 3, 2});
+    }
+    SECTION("the lowest numbered candidate is chosen and the others keep their order") {
+        const MixedSubLayerGroups blend_2_4{*make_mixed_sub_layer_group(blend(9, {{2, 0.5}, {4, 0.5}}), 0.15, 8)};
+        std::vector<unsigned int> extruders{5, 1, 2, 4};
+        end_with_next_layer_start(extruders, blend_2_4, {1, 5, 2, 4}, blend_2_4, false);
+        CHECK(extruders == std::vector<unsigned int>{5, 2, 4, 1});
+    }
+    SECTION("a \"don't care\" next layer moves nothing") {
+        std::vector<unsigned int> extruders{1, 2, 3, 4};
+        end_with_next_layer_start(extruders, groups, {0}, {}, false);
+        CHECK(extruders == std::vector<unsigned int>{1, 2, 3, 4});
+    }
+}

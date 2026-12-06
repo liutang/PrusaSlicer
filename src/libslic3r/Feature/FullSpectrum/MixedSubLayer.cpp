@@ -147,4 +147,56 @@ void enforce_mixed_component_order(std::vector<unsigned int> &extruders_1based, 
         extruders_1based = std::move(sorted);
 }
 
+namespace {
+
+bool contains(const std::vector<unsigned int> &extruders_1based, unsigned int extruder_1based)
+{
+    return std::find(extruders_1based.begin(), extruders_1based.end(), extruder_1based) != extruders_1based.end();
+}
+
+// Is the extruder directly above (below) another component of a group, which prints at the same layer?
+bool has_component_below(unsigned int extruder_1based, const std::vector<unsigned int> &extruders_1based, const MixedSubLayerGroups &groups)
+{
+    for (const MixedSubLayerGroup &group : groups)
+        for (size_t k = 0; k + 1 < group.components.size(); ++k)
+            if (group.components[k + 1] + 1 == extruder_1based && contains(extruders_1based, group.components[k] + 1))
+                return true;
+    return false;
+}
+
+bool has_component_above(unsigned int extruder_1based, const std::vector<unsigned int> &extruders_1based, const MixedSubLayerGroups &groups)
+{
+    for (const MixedSubLayerGroup &group : groups)
+        for (size_t k = 0; k + 1 < group.components.size(); ++k)
+            if (group.components[k] + 1 == extruder_1based && contains(extruders_1based, group.components[k + 1] + 1))
+                return true;
+    return false;
+}
+
+} // namespace
+
+void end_with_next_layer_start(std::vector<unsigned int> &extruders_1based, const MixedSubLayerGroups &groups,
+                               const std::vector<unsigned int> &next_extruders_1based, const MixedSubLayerGroups &next_groups,
+                               bool keep_first)
+{
+    if (extruders_1based.size() < 2)
+        return;
+    auto can_start_next = [&](unsigned int extruder_1based) {
+        return extruder_1based != 0 && contains(next_extruders_1based, extruder_1based) &&
+            ! has_component_below(extruder_1based, next_extruders_1based, next_groups);
+    };
+    if (can_start_next(extruders_1based.back()))
+        return;
+    // The lowest numbered candidate, so the choice does not depend on the order the optimizer left.
+    std::optional<size_t> best;
+    for (size_t i = keep_first ? 1 : 0; i + 1 < extruders_1based.size(); ++i) {
+        const unsigned int extruder_1based = extruders_1based[i];
+        if (can_start_next(extruder_1based) && ! has_component_above(extruder_1based, extruders_1based, groups) &&
+            (! best || extruder_1based < extruders_1based[*best]))
+            best = i;
+    }
+    if (best)
+        std::rotate(extruders_1based.begin() + *best, extruders_1based.begin() + *best + 1, extruders_1based.end());
+}
+
 } // namespace Slic3r::FullSpectrum

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <utility>
 #include <catch2/catch_approx.hpp>
 #include <string>
 #include <vector>
@@ -391,4 +392,51 @@ TEST_CASE("Mixed color sublayer warns about nozzles and thin sublayers", "[Mixed
     CHECK_FALSE(contains(warnings_for("0.4, 0.4", "0.3"), "different nozzle diameters"));
     CHECK(contains(warnings_for("0.4, 0.4", "0.2"), "minimum layer height")); // 0.05 mm < 0.07 mm
     CHECK_FALSE(contains(warnings_for("0.4, 0.4", "0.3"), "minimum layer height")); // 0.075 mm
+}
+
+TEST_CASE("Mixed color sublayer ends a layer with an extruder the next one can start with", "[MixedColorSublayer]")
+{
+    // A blend of extruders 2 and 3 beside a plain cube on extruder 1, the hedgehog case. Every layer ending with the
+    // blend's top component 3 would make every layer start with a tool change, as 3 can not print first.
+    Print              print;
+    Model              model;
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"nozzle_diameter", "0.4, 0.4, 0.4"}, {"layer_height", "0.2"}, {"first_layer_height", "0.2"},
+                                   {"mixed_color_sublayer", "1"}, {"wipe_tower", "0"}, {"skirts", "0"},
+                                   {"use_relative_e_distances", "1"}});
+    FullSpectrum::VirtualExtruder ve;
+    ve.id         = 4;
+    ve.components = {{2, 0.5}, {3, 0.5}};
+    for (const auto &[extruder, x] : std::vector<std::pair<int, double>>{{4, 80.}, {1, 120.}}) {
+        ModelObject *object = model.add_object();
+        object->name        = "cube";
+        object->add_volume(Test::mesh(Test::TestMesh::cube_20x20x20));
+        object->add_instance()->set_offset(Vec3d(x, 100., 0.));
+        object->config.set("extruder", extruder);
+    }
+    model.virtual_extruders = {ve};
+    for (ModelObject *object : model.objects)
+        object->ensure_on_bed();
+    print.apply(model, config);
+    validate_warnings(print);
+    const std::map<double, GcodeLayer> layers = read_layers(Test::gcode(print));
+    REQUIRE(layers.size() > 50);
+
+    // All three tools print on every split layer. The loaded tool gets no T line if it prints first, so a layer has three
+    // T lines if it starts with a tool change, two if not. A layer that starts with one ends with extruder 1, so the
+    // next one starts without one: the counts alternate instead of being three on every layer.
+    std::vector<size_t> toolchanges;
+    for (const auto &[z, layer] : layers)
+        toolchanges.push_back(layer.toolchanges.size());
+    size_t total = 0;
+    for (size_t i = 2; i + 1 < toolchanges.size(); ++i) {
+        INFO("layer " << i << " and the next have " << toolchanges[i] << " and " << toolchanges[i + 1] << " tool changes");
+        CHECK(toolchanges[i] + toolchanges[i + 1] <= 5);
+        total += toolchanges[i];
+    }
+    CHECK(total < 3 * (toolchanges.size() - 3));
+    // Every split layer still prints the blend low to high.
+    for (auto it = std::next(layers.begin()); it != layers.end(); ++it)
+        for (size_t i = 1; i < it->second.passes.size(); ++i)
+            CHECK(it->second.passes[i - 1].component <= it->second.passes[i].component);
 }
