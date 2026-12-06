@@ -59,7 +59,7 @@ Differences from reference
 
 - Setting `mixed_color_sublayer` (bool, default false), Print Settings > Layers and perimeters (next to layer height), simple mode. Always shown, but enabled only when the project has at least one blend virtual extruder and the printer has more than one extruder (the Prusa Tab can disable a line, not hide it).
 - Tooltip: "Split layers that use a mixed filament into thin sublayers, one per component, instead of alternating whole layers."
-- Validation warnings (non-blocking): wipe tower enabled; sequential printing; any gradient virtual extruder used (it keeps today's per-layer behavior); layer height times smallest ratio below the minimum printable height (Q3; added in step 3, when sublayer heights exist).
+- Validation warnings (non-blocking): wipe tower enabled; sequential printing; any gradient virtual extruder used (it keeps today's per-layer behavior); layer height times smallest ratio below the minimum printable height (Q3; added in step 4, with the emission); components of one blend with different nozzle diameters (5.2).
 - Preview: the legend/color of a blend region is unchanged. Layer slider shows nominal layers only (no extra layers per sublayer).
 - G-code: a `;MIXED_SUBLAYER` comment precedes each sublayer pass (debug aid, also used by tests).
 
@@ -85,8 +85,26 @@ generated once for the whole blend area. Layer 0 keeps the current remap.
 Option B (send the blend area to one canonical physical region) is rejected: the blend area merges with the genuine
 region of that physical extruder and the two can no longer be told apart (spike: 367 mm2 blend + 367 mm2 real = 734 mm2 in one region).
 
-Consequence: `ToolOrdering` sees the virtual id directly in `collect_extruders` and expands it (5.3). Without that
+Consequence: `ToolOrdering` sees the blend region directly in `collect_extruders` and expands it (5.3). Without that
 expansion the virtual id leaks into the G-code as a tool that does not exist (spike: `T8` on an 8-tool printer).
+
+Decision (per-extruder lookups): **the blend region's config extruder is its top component.** In sublayer mode the
+region's `perimeter_extruder`, `infill_extruder` and `solid_infill_extruder` are set to the blend's highest physical
+component when the region is created; the blend identity lives only in `source_virtual_extruder_id()`. Every
+per-extruder lookup (flow and nozzle diameter in `PrintRegion`/`LayerRegion`, `PerimeterGenerator`, `PrintObject`,
+`SupportCommon`, ironing) then reads a real extruder, including lookups nobody audited and ones added by upstream merges.
+Rules that follow:
+- A region is a blend region when `source_virtual_extruder_id()` names a blend; it is never detected by comparing its
+  config extruder with the virtual id (step 3's `collect_extruders` check changes accordingly).
+- Which toolchange passes print a blend region is decided by the layer's `MixedSubLayerGroup`, not by the region's config
+  extruder, so the lower components still print it.
+- The top component's settings are exact when all components share a nozzle diameter. A blend whose components differ
+  gets a validation warning (adapted from Bambu Studio, which rejects such a mix on the CLI).
+
+Rejected: keep the virtual id and audit every lookup (about ten sites today, and each upstream merge can add one that
+silently falls back to extruder 1 through `get_at()`). Bambu Studio keeps the mixed id in its regions, but there a mixed
+filament is a real config slot, so every per-filament vector has an entry for it; this fork's per-extruder vectors hold
+physical extruders only.
 
 ### 5.3 Tool ordering
 
@@ -165,8 +183,8 @@ Branching: implementation branches start from `v2.9.7-extended` at or after `74b
    `ToolOrdering` with a virtual id and the G-code is unchanged (checked on `sublayer-cases.3mf`).
 4. G-code emission hooks (5.5), AT1-AT7.
    Also lands here, because each change on its own would print blends wrongly: skipping the remap for layers > 0
-   (5.2), keeping painted virtual ids as their own regions (Q7), and the per-extruder config lookups for blend regions
-   (decide: give the region the top component as its config extruder, or audit every lookup by virtual id).
+   (5.2), keeping painted virtual ids as their own regions (Q7), and giving blend regions their top component as config
+   extruder (decided, see 5.2).
 5. Downstream fixes (5.6), AT9.
 6. Docs, README note, release notes entry.
 
@@ -324,4 +342,4 @@ Clean build of `v2.9.7-extended` (no spike code), `doc/specs/spikes/gradient-sho
 - Ironing is non-deterministic: run 1 ironed the out-of-range region at width 1.50043, runs 2 and 3 did not iron it at all.
 This is independent of the sublayer feature. **Fixed in the release** by [liutang/PrusaSlicer#24](https://github.com/liutang/PrusaSlicer/pull/24) (commit `74bfc49c92`): out-of-range gradient layers hold the first/last stop's extruder, and `make_ironing` uses `get_at()`. Because of that, the `Fill.cpp` hunk of `fix-ironing-width-full.patch` no longer applies (it is already in the base); the other spike patches apply cleanly on top of the fix.
 
-Implementation rule for the sublayer feature: a blend region must not hand its virtual id to per-extruder config lookups. Options: give the region the top component as its config extruder and keep the identity only in `source_virtual_extruder_id()`, or audit every lookup. Decide in step 3.
+Implementation rule for the sublayer feature: a blend region must not hand its virtual id to per-extruder config lookups. Options: give the region the top component as its config extruder and keep the identity only in `source_virtual_extruder_id()`, or audit every lookup. Decided: top component, see 5.2.
