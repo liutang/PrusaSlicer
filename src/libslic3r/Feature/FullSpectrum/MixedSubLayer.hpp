@@ -41,10 +41,19 @@ using MixedSubLayerGroups = std::vector<MixedSubLayerGroup>;
 std::optional<MixedSubLayerGroup> make_mixed_sub_layer_group(
     const VirtualExtruder &virtual_extruder, double layer_height, unsigned int num_physical_extruders);
 
+// The 1-based top component of a blend that sublayer mode splits, or 0 when the id is not such a blend
+// (a physical extruder, a gradient, or a blend with fewer than two usable components).
+// In sublayer mode a blend region uses this extruder as its config extruder (spec 5.2).
+unsigned int sublayer_top_component(unsigned int virtual_extruder_id,
+    const VirtualExtruders &virtual_extruders, unsigned int num_physical_extruders);
+
 // Find the group of a virtual extruder for a layer height, or nullptr.
 // Objects with different layer heights can share a print_z, so the height is part of the key.
 const MixedSubLayerGroup *find_mixed_sub_layer_group(
     const MixedSubLayerGroups &groups, unsigned int virtual_extruder_id, double layer_height);
+
+// Find the group of a virtual extruder on any layer height, or nullptr. The components do not depend on the height.
+const MixedSubLayerGroup *find_mixed_sub_layer_group(const MixedSubLayerGroups &groups, unsigned int virtual_extruder_id);
 
 // Reorder extruders (1-based, as in ToolOrdering::reorder_extruders) so that inside every group the
 // components print in ascending order. Among the extruders that are free to go next, the one earliest in

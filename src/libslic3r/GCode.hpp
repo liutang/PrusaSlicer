@@ -313,8 +313,17 @@ private:
 
     std::string extrude_infill_ranges(
         const std::vector<InfillRange> &infill_ranges,
-        const std::string &commment
+        const std::string &commment,
+        // Mixed color sublayer: print each range of a blend region as the current component's sublayer.
+        bool mixed_sub_layer = false
     );
+
+    // Mixed color sublayer (doc/specs/mixed-color-sublayer.md, 5.5). Starts the current component's sublayer pass
+    // over a blend region's perimeters or infill: moves the layer Z down to the sublayer's top and scales flow and
+    // height of the extrusions that belong to the blend. Does nothing for other regions. Returns a G-code comment.
+    std::string begin_mixed_sub_layer_pass(const PrintRegion &region, bool perimeters);
+    // Restores the nominal layer Z, flow and height. Returns a G-code comment when a pass was active.
+    std::string end_mixed_sub_layer_pass();
 
     void initialize_instance(
         const InstanceToPrint &print_instance,
@@ -451,6 +460,20 @@ private:
     // Support for G-Code Processor
     float                               m_last_height{ 0.0f };
     float                               m_last_layer_z{ 0.0f };
+    // Mixed color sublayer: the tools of the layer being printed, and the active sublayer pass (flow_ratio 0 = none).
+    const LayerTools                   *m_layer_tools{ nullptr };
+    struct MixedSubLayerPass {
+        double flow_ratio{ 0. };
+        float  height{ 0.f };
+        float  nominal_layer_z{ 0.f };
+        // Which extrusions of the region belong to the blend: all of them (perimeters), or by infill role.
+        bool   all_roles{ false };
+        bool   solid_infill{ false };
+        bool   sparse_infill{ false };
+    }                                   m_mixed_sub_layer_pass;
+    // Set when a sublayer pass starts or ends: the next extrusion checks that the nozzle is at its Z,
+    // because a pass that starts where the nozzle already is gets no travel, and travels set Z.
+    bool                                m_mixed_sub_layer_check_z{ false };
     float                               m_max_layer_z{ 0.0f };
     float                               m_last_width{ 0.0f };
 

@@ -23,6 +23,7 @@
 #include "Config.hpp"
 #include "Geometry/Circle.hpp"
 #include "libslic3r.h"
+#include "libslic3r/Feature/FullSpectrum/MixedSubLayer.hpp"
 #include "libslic3r/GCode/ExtrusionProcessor.hpp"
 #include "I18N.hpp"
 #include "GCode.hpp"
@@ -2775,6 +2776,7 @@ LayerResult GCodeGenerator::process_layer(
         }
     }
 
+    m_layer_tools = &layer_tools;
     const bool has_custom_gcode_to_emit     = single_object_instance_idx == size_t(-1) && layer_tools.custom_gcode != nullptr;
     const int  extruder_id_for_custom_gcode = int(layer_tools.extruder_needed_for_color_changer) - 1;
 
@@ -3028,12 +3030,19 @@ std::string GCodeGenerator::extrude_slices(
     std::string gcode;
     for (const SliceExtrusions &slice_extrusions : slices_extrusions) {
         for (const IslandExtrusions &island_extrusions : slice_extrusions.common_extrusions) {
+            auto extrude_island_perimeters = [&]() {
+                if (island_extrusions.perimeters.empty())
+                    return;
+                gcode += this->begin_mixed_sub_layer_pass(*island_extrusions.region, true);
+                gcode += this->extrude_perimeters(*island_extrusions.region, island_extrusions.perimeters, print_instance);
+                gcode += this->end_mixed_sub_layer_pass();
+            };
             if (island_extrusions.infill_first) {
-                gcode += this->extrude_infill_ranges(island_extrusions.infill_ranges, "infill");
-                gcode += this->extrude_perimeters(*island_extrusions.region, island_extrusions.perimeters, print_instance);
+                gcode += this->extrude_infill_ranges(island_extrusions.infill_ranges, "infill", true);
+                extrude_island_perimeters();
             } else {
-                gcode += this->extrude_perimeters(*island_extrusions.region, island_extrusions.perimeters, print_instance);
-                gcode += this->extrude_infill_ranges(island_extrusions.infill_ranges, "infill");
+                extrude_island_perimeters();
+                gcode += this->extrude_infill_ranges(island_extrusions.infill_ranges, "infill", true);
             }
         }
 
@@ -3252,18 +3261,75 @@ std::string GCodeGenerator::extrude_skirt(
 
 std::string GCodeGenerator::extrude_infill_ranges(
     const std::vector<InfillRange> &infill_ranges,
-    const std::string &comment
+    const std::string &comment,
+    bool mixed_sub_layer
 ) {
     std::string gcode{};
     for (const InfillRange &infill_range : infill_ranges) {
         if (!infill_range.items.empty()) {
             this->m_config.apply(infill_range.region->config());
+            if (mixed_sub_layer)
+                gcode += this->begin_mixed_sub_layer_pass(*infill_range.region, false);
             for (const GCode::SmoothPath &path : infill_range.items) {
                 gcode += this->extrude_smooth_path(path, false, comment, -1.0);
             }
+            if (mixed_sub_layer)
+                gcode += this->end_mixed_sub_layer_pass();
         }
     }
     return gcode;
+}
+
+std::string GCodeGenerator::begin_mixed_sub_layer_pass(const PrintRegion &region, bool perimeters)
+{
+    assert(m_mixed_sub_layer_pass.flow_ratio <= 0.);
+    const LayerTools *layer_tools = m_layer_tools;
+    if (layer_tools == nullptr || layer_tools->mixed_sub_layer_groups.empty() || layer_tools->extruder_override != 0
+        || m_layer == nullptr || m_writer.extruder() == nullptr)
+        return {};
+    const std::optional<unsigned int> source_virtual = region.source_virtual_extruder_id();
+    if (! source_virtual)
+        return {};
+    const FullSpectrum::MixedSubLayerGroup *group =
+        FullSpectrum::find_mixed_sub_layer_group(layer_tools->mixed_sub_layer_groups, *source_virtual, m_layer->height);
+    if (group == nullptr)
+        group = FullSpectrum::find_mixed_sub_layer_group(layer_tools->mixed_sub_layer_groups, *source_virtual);
+    if (group == nullptr)
+        return {};
+    const std::optional<size_t> component = group->component_index(m_writer.extruder()->id());
+    if (! component)
+        return {};
+
+    // Only the roles that use the blend's top component belong to the blend (spec 5.2).
+    const unsigned int top           = group->top_component();
+    const bool         solid_infill  = layer_tools->solid_infill_extruder(region) == top;
+    const bool         sparse_infill = layer_tools->infill_extruder(region) == top;
+    if (perimeters ? layer_tools->perimeter_extruder(region) != top : ! (solid_infill || sparse_infill))
+        return {};
+
+    MixedSubLayerPass &pass = m_mixed_sub_layer_pass;
+    pass.flow_ratio      = group->flow_ratio(*component);
+    pass.height          = float(group->sub_heights[*component]);
+    pass.nominal_layer_z = m_last_layer_z;
+    pass.all_roles       = perimeters;
+    pass.solid_infill    = solid_infill;
+    pass.sparse_infill   = sparse_infill;
+    m_last_layer_z       = float(group->sub_layer_top_z(m_last_layer_z, *component));
+    m_mixed_sub_layer_check_z = true;
+    return ";MIXED_SUBLAYER virtual=" + std::to_string(group->virtual_extruder_id)
+        + " component=" + std::to_string(m_writer.extruder()->id() + 1)
+        + " z=" + float_to_string_decimal_point(m_last_layer_z)
+        + " height=" + float_to_string_decimal_point(pass.height) + "\n";
+}
+
+std::string GCodeGenerator::end_mixed_sub_layer_pass()
+{
+    if (m_mixed_sub_layer_pass.flow_ratio <= 0.)
+        return {};
+    m_last_layer_z         = m_mixed_sub_layer_pass.nominal_layer_z;
+    m_mixed_sub_layer_pass = MixedSubLayerPass{};
+    m_mixed_sub_layer_check_z = true;
+    return ";MIXED_SUBLAYER_END\n";
 }
 
 std::string GCodeGenerator::extrude_perimeters(
@@ -3483,12 +3549,19 @@ double cap_speed(
 }
 
 std::string GCodeGenerator::_extrude(
-    const ExtrusionAttributes       &path_attr,
+    const ExtrusionAttributes       &path_attr_in,
     const Geometry::ArcWelder::Path &path,
     const std::string_view           description,
     double                           speed,
     const EmitModifiers             &emit_modifiers)
 {
+    // Mixed color sublayer: a blend extrusion prints the current component's share of the layer (spec 5.5).
+    ExtrusionAttributes path_attr = path_attr_in;
+    if (const MixedSubLayerPass &pass = m_mixed_sub_layer_pass; pass.flow_ratio > 0. && path_attr.role != ExtrusionRole::Ironing
+        && (pass.all_roles || (path_attr.role.is_solid_infill() ? pass.solid_infill : pass.sparse_infill && path_attr.role.is_infill()))) {
+        path_attr.mm3_per_mm *= pass.flow_ratio;
+        path_attr.height      = pass.height;
+    }
     std::string gcode;
     const std::string_view description_bridge = path_attr.role.is_bridge() ? " (bridge)"sv : ""sv;
 
@@ -3515,7 +3588,12 @@ std::string GCodeGenerator::_extrude(
             return m_writer.multiple_extruders ? "" : m_label_objects.maybe_change_instance(m_writer);
         })};
         gcode += travel_gcode;
+    } else if (m_mixed_sub_layer_check_z) {
+        const double z = this->m_last_layer_z + (path.front().height_fraction - 1.0) * path_attr.height;
+        if (std::abs(m_writer.get_position().z() - z) > EPSILON)
+            gcode += m_writer.travel_to_z(z, "move to sublayer");
     }
+    m_mixed_sub_layer_check_z = false;
 
     // compensate retraction
     gcode += this->unretract();

@@ -106,6 +106,10 @@ public:
     // Mixed color sublayer: blends on this layer that print as one sublayer per component.
     // Their components are in extruders; see doc/specs/mixed-color-sublayer.md.
     FullSpectrum::MixedSubLayerGroups mixed_sub_layer_groups;
+    // The group that prints the given extrusions of a region on this layer, or nullptr when they print normally.
+    // They belong to a group when the region came from a split blend and their role uses the blend's top component.
+    // Ironing never does: it prints once, with the top component.
+    const FullSpectrum::MixedSubLayerGroup* mixed_sub_layer_group(const ExtrusionEntityCollection &extrusions, const PrintRegion &region) const;
 
     coordf_t 					print_z	= 0.;
     bool 						has_object = false;

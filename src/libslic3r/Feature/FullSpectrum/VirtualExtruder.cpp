@@ -1,4 +1,5 @@
 #include "VirtualExtruder.hpp"
+#include "MixedSubLayer.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -1253,7 +1254,8 @@ std::optional<unsigned int> source_virtual_extruder_in_region_config(
 void remap_virtual_region_slices_to_physical(
     PrintObject& print_object,
     unsigned int num_physical,
-    const VirtualExtruders& virtual_extruders
+    const VirtualExtruders& virtual_extruders,
+    bool keep_sublayer_blends
 )
 {
     const PrintObjectRegions* shared_regions = print_object.shared_regions();
@@ -1367,6 +1369,10 @@ void remap_virtual_region_slices_to_physical(
     for (size_t layer_index = 0; layer_index < num_layers; ++layer_index) {
         Layer* layer = print_object.get_layer(int(layer_index));
         for (const VirtualRegionMapping& mapping : mappings) {
+            // Mixed color sublayer: the blend prints whole in its own region; only the first layer is remapped.
+            if (keep_sublayer_blends && layer_index > 0
+                && sublayer_top_component(mapping.virtual_extruder_id, virtual_extruders, num_physical) != 0)
+                continue;
             LayerRegion* source_layer_region = layer->get_region(mapping.virtual_region_id);
             if (source_layer_region->slices().empty()) {
                 continue;
@@ -1416,7 +1422,8 @@ void remap_virtual_extruders_to_physical(
     std::vector<std::vector<ExPolygons>>& segmentation,
     const std::vector<double>& print_z_per_layer,
     const unsigned int num_physical_extruders,
-    const VirtualExtruders& virtual_extruders
+    const VirtualExtruders& virtual_extruders,
+    bool keep_sublayer_blends
 )
 {
     const size_t num_layers = segmentation.size();
@@ -1456,6 +1463,11 @@ void remap_virtual_extruders_to_physical(
             }
 
             const unsigned int extruder_id_1based = static_cast<unsigned int>(slot_index + 1);
+
+            // Mixed color sublayer: the painted blend keeps its own slot; only the first layer is remapped.
+            if (keep_sublayer_blends && layer_index > 0
+                && sublayer_top_component(extruder_id_1based, virtual_extruders, num_physical_extruders) != 0)
+                continue;
 
             unsigned int physical_extruder_id = extruder_id_1based;
             const std::map<unsigned int, std::vector<unsigned int>>::const_iterator sequence_it =

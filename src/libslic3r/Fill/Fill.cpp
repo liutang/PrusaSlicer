@@ -59,6 +59,9 @@ struct SurfaceFillParams
 {
 	// Zero based extruder ID.
     unsigned int 	extruder = 0;
+    // Mixed color sublayer: the blend a region came from (0 = none). A blend region uses its top component as
+    // extruder, so without this its fill would merge with a plain region of that extruder.
+    unsigned int 	source_virtual_extruder = 0;
 	// Infill pattern, adjusted for the density etc.
     InfillPattern  	pattern = InfillPattern(0);
 
@@ -105,6 +108,7 @@ struct SurfaceFillParams
 		if (this->bridge_angle < rhs.bridge_angle) return false;
 
 		RETURN_COMPARE_NON_EQUAL(extruder);
+		RETURN_COMPARE_NON_EQUAL(source_virtual_extruder);
 		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, pattern);
 		RETURN_COMPARE_NON_EQUAL(spacing);
 //		RETURN_COMPARE_NON_EQUAL(overlap);
@@ -122,6 +126,7 @@ struct SurfaceFillParams
 
 	bool operator==(const SurfaceFillParams &rhs) const {
 		return  this->extruder 			== rhs.extruder 		&&
+				this->source_virtual_extruder == rhs.source_virtual_extruder &&
 				this->pattern 			== rhs.pattern 			&&
 				this->spacing 			== rhs.spacing 			&&
 //				this->overlap 			== rhs.overlap 			&&
@@ -171,6 +176,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer)
 		        FlowRole extrusion_role = surface.is_top() ? frTopSolidInfill : (surface.is_solid() ? frSolidInfill : frInfill);
 		        bool     is_bridge 	    = layer.id() > 0 && surface.is_bridge();
 		        params.extruder 	 = layerm.region().extruder(extrusion_role);
+		        params.source_virtual_extruder = layerm.region().source_virtual_extruder_id().value_or(0);
 		        params.pattern 		 = region_config.fill_pattern.value;
 		        params.density       = float(region_config.fill_density);
 
@@ -330,6 +336,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer)
 	        if (internal_solid_fill == nullptr) {
 	        	// Produce another solid fill.
 		        params.extruder 	 = layerm.region().extruder(frSolidInfill);
+		        params.source_virtual_extruder = layerm.region().source_virtual_extruder_id().value_or(0);
 	            params.pattern 		 = fill_type_monotonic(layerm.region().config().top_fill_pattern) ? ipMonotonic : ipRectilinear;
 	            params.density 		 = 100.f;
 		        params.extrusion_role = ExtrusionRole::InternalInfill;

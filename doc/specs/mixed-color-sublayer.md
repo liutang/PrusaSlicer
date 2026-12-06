@@ -59,9 +59,9 @@ Differences from reference
 
 - Setting `mixed_color_sublayer` (bool, default false), Print Settings > Layers and perimeters (next to layer height), simple mode. Always shown, but enabled only when the project has at least one blend virtual extruder and the printer has more than one extruder (the Prusa Tab can disable a line, not hide it).
 - Tooltip: "Split layers that use a mixed filament into thin sublayers, one per component, instead of alternating whole layers."
-- Validation warnings (non-blocking): wipe tower enabled; sequential printing; any gradient virtual extruder used (it keeps today's per-layer behavior); layer height times smallest ratio below the minimum printable height (Q3; added in step 4, with the emission); components of one blend with different nozzle diameters (5.2).
+- Validation warnings (non-blocking): wipe tower enabled; sequential printing; any gradient virtual extruder used (it keeps today's per-layer behavior); a sublayer thinner than the component's `min_layer_height` (Q3, using the object's layer height); components of one blend with different nozzle diameters (5.2).
 - Preview: the legend/color of a blend region is unchanged. Layer slider shows nominal layers only (no extra layers per sublayer).
-- G-code: a `;MIXED_SUBLAYER` comment precedes each sublayer pass (debug aid, also used by tests).
+- G-code: each sublayer pass is wrapped in `;MIXED_SUBLAYER virtual=<id> component=<extruder> z=<z> height=<h>` and `;MIXED_SUBLAYER_END` (debug aid and post-processing hook, also used by tests).
 
 ## 5. Design
 
@@ -181,7 +181,7 @@ Branching: implementation branches start from `v2.9.7-extended` at or after `74b
    `ToolOrdering::collect_extruders` instead of a separate `resolve_blend_sublayers()` pass, and the ordering runs at the
    end of each layer in `reorder_extruders`. It is inert: the slice-stage remap still runs, so no region reaches
    `ToolOrdering` with a virtual id and the G-code is unchanged (checked on `sublayer-cases.3mf`).
-4. G-code emission hooks (5.5), AT1-AT7.
+4. (Done) G-code emission hooks (5.5), AT1-AT7. See section 17.
    Also lands here, because each change on its own would print blends wrongly: skipping the remap for layers > 0
    (5.2), keeping painted virtual ids as their own regions (Q7), and giving blend regions their top component as config
    extruder (decided, see 5.2).
@@ -192,10 +192,10 @@ Branching: implementation branches start from `v2.9.7-extended` at or after `74b
 
 - Q1. RESOLVED: Option A, see 5.2 and section 11.
 - Q2. Support interface with a virtual extruder: print per component, or only with the top component?
-- Q3. Minimum sublayer height: hard clamp (e.g. 0.04 mm), or warn only? Per-printer value?
+- Q3. RESOLVED: warn only, against the printer's per-extruder `min_layer_height` (section 4).
 - Q4. Adaptive layer height: support in v1 by deriving `lh` from the object layer, or block the combination? Bambu master has a dedicated "swallowed layer" mechanism; Orca main does not yet.
 - Q5. Should sublayer ordering ever put the dominant component on top (Bambu gradient special case), or always highest ID on top?
-- Q6. Does `;MIXED_SUBLAYER` conflict with any existing post-processing script tags?
+- Q6. RESOLVED: no conflict found; GCodeProcessor ignores unknown comments. Tags: `;MIXED_SUBLAYER ...` and `;MIXED_SUBLAYER_END`.
 - Q7. RESOLVED: painted blends work with Option A using three small changes, see section 11.
 
 ## 11. Spike results (Q1)
@@ -343,3 +343,26 @@ Clean build of `v2.9.7-extended` (no spike code), `doc/specs/spikes/gradient-sho
 This is independent of the sublayer feature. **Fixed in the release** by [liutang/PrusaSlicer#24](https://github.com/liutang/PrusaSlicer/pull/24) (commit `74bfc49c92`): out-of-range gradient layers hold the first/last stop's extruder, and `make_ironing` uses `get_at()`. Because of that, the `Fill.cpp` hunk of `fix-ironing-width-full.patch` no longer applies (it is already in the base); the other spike patches apply cleanly on top of the fix.
 
 Implementation rule for the sublayer feature: a blend region must not hand its virtual id to per-extruder config lookups. Options: give the region the top component as its config extruder and keep the identity only in `source_virtual_extruder_id()`, or audit every lookup. Decided: top component, see 5.2.
+
+## 17. Step 4 results (emission)
+
+What landed (behind `mixed_color_sublayer`; with the option off the G-code of the test projects is identical apart from the timestamp line):
+- Slicing (5.2): both remaps skip split blends on layers above the first (`keep_sublayer_blends`). Gradients and blends that can not be split (fewer than two usable components) keep the old remap.
+- Regions (5.2 decision): `region_config_from_model_volume` gives a split blend's roles its top component and keeps the blend in `source_virtual_extruder_id()`. A modifier inherits its parent's blend unless it sets `extruder`/`perimeter_extruder`. Painted split blends get their own painted region (Q7) with the same rule. Changing the option rebuilds the regions (like a virtual extruder change).
+- Tool ordering (5.3): a blend region is found by its source blend and its role extruder being the top component. Wipe into infill/object is disabled for blend regions.
+- Extrusion order: a blend region's walls and infill are picked by every component's pass. Ironing is picked normally, so it prints once, with the top component, at nominal Z and full flow.
+- Emission (5.5): `begin_mixed_sub_layer_pass` / `end_mixed_sub_layer_pass` around each blend island's perimeters and each blend infill range: layer Z moved to the sublayer top, `mm3_per_mm` and height scaled in `_extrude` for the roles that belong to the blend.
+- Warnings: mixed nozzle diameters in a blend; sublayer below `min_layer_height`.
+
+Found while implementing (not in the spikes):
+- With the top component as config extruder, a blend region's config equals a plain region of that extruder. `Layer::make_perimeters` and `make_fills` merge regions by config, so a painted blend vanished into the extruder-2 region (no walls or infill of its own). Fix: both groupings also compare `source_virtual_extruder_id()` (no effect with the option off: blend regions are empty there after the remap).
+- A pass that starts where the nozzle already is gets no travel, and only travels write Z, so the first split layer printed its low pass at the nominal Z. Fix: the first extrusion of a pass, and the first after it, moves to the expected Z when the nozzle is elsewhere.
+
+Verified (test projects, CLI):
+- Volume (`q1`, `ordering-flip-test`, `sublayer-cases`) and painted (`q7`) blends split on every layer but the first; 0 order flips; flow ratio between the passes exactly 3.000 for 75/25 over identical move counts.
+- Ironing on a blend: once, in the top component's pass. Wipe tower and sequential printing slice without errors and without order flips.
+- Unit tests `[MixedColorSublayer]`: AT1 (off), AT2, AT3 (heights and total E vs whole-layer print within 1%), AT4, AT5 (order, at most two toolchanges per layer), AT6 (extrusion Z never drops, stays inside the layer), AT7, top component regions with and without a modifier, warnings.
+
+Known limits (v1):
+- A blend region whose infill uses a physical extruder that is also one of the blend's components prints that infill at the sublayer Z in that pass (flow is right; Z is up to one sublayer low).
+- Not yet checked: cooling buffer, time estimate, preview, `.bgcode` metadata, filament usage footer (step 5); a physical print.

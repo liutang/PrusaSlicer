@@ -65,6 +65,28 @@ std::optional<MixedSubLayerGroup> make_mixed_sub_layer_group(
     return group;
 }
 
+unsigned int sublayer_top_component(unsigned int virtual_extruder_id,
+    const VirtualExtruders &virtual_extruders, unsigned int num_physical_extruders)
+{
+    if (virtual_extruder_id <= num_physical_extruders)
+        return 0;
+    for (const VirtualExtruder &virtual_extruder : virtual_extruders)
+        if (virtual_extruder.id == virtual_extruder_id) {
+            // The layer height does not change the components, any positive value will do.
+            const std::optional<MixedSubLayerGroup> group = make_mixed_sub_layer_group(virtual_extruder, 1., num_physical_extruders);
+            return group ? group->top_component() + 1 : 0;
+        }
+    return 0;
+}
+
+const MixedSubLayerGroup *find_mixed_sub_layer_group(const MixedSubLayerGroups &groups, unsigned int virtual_extruder_id)
+{
+    for (const MixedSubLayerGroup &group : groups)
+        if (group.virtual_extruder_id == virtual_extruder_id)
+            return &group;
+    return nullptr;
+}
+
 const MixedSubLayerGroup *find_mixed_sub_layer_group(
     const MixedSubLayerGroups &groups, unsigned int virtual_extruder_id, double layer_height)
 {

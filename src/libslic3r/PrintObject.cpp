@@ -2686,7 +2686,9 @@ PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig       
                                                   const ModelVolume             &volume,
                                                   const size_t                   num_physical_extruders,
                                                   const VirtualExtruders        &virtual_extruders = {},
-                                                  std::optional<unsigned int>   *out_source_virtual_extruder_id = nullptr)
+                                                  std::optional<unsigned int>   *out_source_virtual_extruder_id = nullptr,
+                                                  bool                           mixed_color_sublayer = false,
+                                                  std::optional<unsigned int>    parent_source_virtual_extruder_id = std::nullopt)
 {
     PrintRegionConfig config = default_or_parent_region_config;
     if (volume.is_model_part()) {
@@ -2704,7 +2706,23 @@ PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig       
     apply_to_print_region_config(config, volume.config.get());
     if (! volume.material_id().empty())
         apply_to_print_region_config(config, volume.material()->config.get());
-    const std::optional<unsigned int> source_virtual = FullSpectrum::source_virtual_extruder_in_region_config(config, virtual_extruders);
+    std::optional<unsigned int> source_virtual = FullSpectrum::source_virtual_extruder_in_region_config(config, virtual_extruders);
+    if (mixed_color_sublayer) {
+        // Mixed color sublayer (spec 5.2): a split blend's region uses the blend's top component as its config
+        // extruder, so per-extruder lookups read a real extruder; the blend is remembered in source_virtual.
+        // A modifier inside a blend region starts from the parent's config, which already holds the top component,
+        // so it inherits the parent's blend unless it sets the perimeter extruder itself.
+        auto sets_perimeter_extruder = [](const ModelConfigObject &cfg) { return cfg.has("extruder") || cfg.has("perimeter_extruder"); };
+        if (! source_virtual && parent_source_virtual_extruder_id && ! volume.is_model_part()
+            && ! sets_perimeter_extruder(volume.config)
+            && (volume.material_id().empty() || ! sets_perimeter_extruder(volume.material()->config)))
+            source_virtual = parent_source_virtual_extruder_id;
+        if (source_virtual)
+            if (const unsigned int top = FullSpectrum::sublayer_top_component(*source_virtual, virtual_extruders, (unsigned int)num_physical_extruders); top != 0)
+                for (ConfigOptionInt *opt : { &config.perimeter_extruder, &config.infill_extruder, &config.solid_infill_extruder })
+                    if (opt->value == int(*source_virtual))
+                        opt->value = int(top);
+    }
     if (out_source_virtual_extruder_id != nullptr) {
         *out_source_virtual_extruder_id = source_virtual;
     }

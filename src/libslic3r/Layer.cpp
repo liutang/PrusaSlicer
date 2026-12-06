@@ -727,7 +727,10 @@ void Layer::make_perimeters()
                 continue;
             }
 
-            if (!has_compatible_layer_regions(curr_config, next_config)) {
+            // Mixed color sublayer: a blend region uses its top component as perimeter extruder, so it must not
+            // merge with a plain region of that extruder.
+            if (!has_compatible_layer_regions(curr_config, next_config)
+                || curr_region.region().source_virtual_extruder_id() != next_region.region().source_virtual_extruder_id()) {
                 continue;
             }
 

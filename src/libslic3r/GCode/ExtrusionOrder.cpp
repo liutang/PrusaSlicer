@@ -508,6 +508,11 @@ std::vector<NormalExtrusions> get_normal_extrusions(
                     return false;
                 }
 
+                // Mixed color sublayer: a blend region is printed once by each of its components.
+                if (const FullSpectrum::MixedSubLayerGroup *group = layer_tools.mixed_sub_layer_group(entity_collection, region)) {
+                    return group->component_index(extruder_id).has_value();
+                }
+
                 if (get_extruder_id(entity_collection, layer_tools, region, instance.instance_id) != static_cast<int>(extruder_id)) {
                     return false;
                 }

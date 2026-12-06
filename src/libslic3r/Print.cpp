@@ -40,6 +40,7 @@
 #include "ArrangeHelper.hpp"
 #include "CustomParametersHandling.hpp"
 #include "Feature/FullSpectrum/VirtualExtruder.hpp"
+#include "Feature/FullSpectrum/MixedSubLayer.hpp"
 
 #include <float.h>
 
@@ -490,6 +491,35 @@ std::string Print::validate(std::vector<std::string>* warnings) const
             if (FullSpectrum::has_gradient_virtual_extruder(m_virtual_extruders))
                 warnings->emplace_back(_u8L("Mixed color sublayer applies to blends only. "
                                             "Gradients in this project still alternate whole layers."));
+            // Per blend: the sublayers share one set of paths, sized for the top component (spec 5.2), and each
+            // sublayer should stay printable (Q3: warn against the printer's minimum layer height).
+            const unsigned int num_physical = unsigned(m_config.nozzle_diameter.size());
+            for (const FullSpectrum::VirtualExtruder &virtual_extruder : m_virtual_extruders) {
+                const std::optional<FullSpectrum::MixedSubLayerGroup> group = FullSpectrum::make_mixed_sub_layer_group(virtual_extruder, 1., num_physical);
+                if (! group)
+                    continue;
+                const double top_nozzle = m_config.nozzle_diameter.get_at(group->top_component());
+                for (unsigned int component : group->components)
+                    if (std::abs(m_config.nozzle_diameter.get_at(component) - top_nozzle) > EPSILON) {
+                        warnings->emplace_back(format(_u8L("Mixed color sublayer: the components of mixed filament %1% have different nozzle diameters. "
+                                                           "Its sublayers are all sized for extruder %2%."), virtual_extruder.id, group->top_component() + 1));
+                        break;
+                    }
+                double thinnest = std::numeric_limits<double>::max();
+                for (const PrintObject *object : m_objects)
+                    thinnest = std::min(thinnest, object->config().layer_height.value);
+                for (size_t i = 0; i < group->components.size(); ++ i) {
+                    const unsigned int component = group->components[i];
+                    const double       sub_layer = thinnest * group->flow_ratio(i);
+                    if (sub_layer + EPSILON < m_config.min_layer_height.get_at(component)) {
+                        warnings->emplace_back(format(_u8L("Mixed color sublayer: extruder %1% prints %2% mm sublayers of mixed filament %3%, "
+                                                           "thinner than its minimum layer height of %4% mm."),
+                                                      component + 1, float_to_string_decimal_point(sub_layer, 3), virtual_extruder.id,
+                                                      float_to_string_decimal_point(m_config.min_layer_height.get_at(component), 3)));
+                        break;
+                    }
+                }
+            }
         }
     }
 
