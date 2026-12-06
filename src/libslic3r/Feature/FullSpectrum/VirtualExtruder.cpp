@@ -273,10 +273,26 @@ std::vector<unsigned int> VirtualExtruder::resolve_all_layers(
             return std::vector<unsigned int>(num_layers, 0u);
         }
 
-        return resolve_gradient_with_ranges(
+        std::vector<unsigned int> resolved = resolve_gradient_with_ranges(
             print_z_per_layer,
             {{*gradient->z_min, *gradient->z_max}}
         );
+
+        // Layers below z_min or above z_max are not covered by the gradient. Leaving them at 0
+        // keeps their slices on the virtual extruder, which then reaches the G-code as a tool
+        // that does not exist. Hold the end colors instead: the first stop below the range,
+        // the last stop above it.
+        if (gradient->stops.size() >= 2) {
+            const unsigned int below = gradient->stops.front().extruder_id;
+            const unsigned int above = gradient->stops.back().extruder_id;
+            for (size_t layer_index = 0; layer_index < num_layers; ++layer_index) {
+                if (resolved[layer_index] == 0) {
+                    resolved[layer_index] = print_z_per_layer[layer_index] < *gradient->z_min ? below : above;
+                }
+            }
+        }
+
+        return resolved;
     }
 
     if (components.empty()) {

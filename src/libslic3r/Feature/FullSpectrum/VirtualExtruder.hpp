@@ -124,7 +124,9 @@ struct VirtualExtruder
      *
      * For blends, builds a repeating cycle from component ratios.
      * For gradients with explicit z_min/z_max, delegates to
-     * resolve_gradient_with_ranges(). For auto-gradients (missing
+     * resolve_gradient_with_ranges(); layers below z_min take the first
+     * stop's extruder and layers above z_max the last one, so every
+     * layer resolves to a physical extruder. For auto-gradients (missing
      * z_min or z_max), returns all zeros - the caller must detect
      * ranges from segmentation content and call
      * resolve_gradient_with_ranges() directly.
