@@ -65,6 +65,7 @@
 #include "tcbspan/span.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/InfillAboveBridges.hpp"
+#include "Feature/FullSpectrum/MixedSubLayer.hpp"
 #include "Feature/FullSpectrum/VirtualExtruder.hpp"
 
 using Slic3r::FullSpectrum::VirtualExtruders;
@@ -2639,7 +2640,19 @@ static void clamp_exturder_to_default(
     opt.value = 1;
 }
 
-PrintObjectConfig PrintObject::object_config_from_model_object(const PrintObjectConfig &default_object_config, const ModelObject &object, size_t num_extruders)
+// Support can not be printed with a virtual extruder: it prints with a physical extruder of it (spec Q2), which holds
+// filament because it prints the object. Other invalid extruders fall back to the default extruder (with index 1).
+static void resolve_support_extruder(ConfigOptionInt &opt, const size_t num_physical_extruders, const VirtualExtruders &virtual_extruders)
+{
+    if (opt.value <= static_cast<int>(num_physical_extruders))
+        return;
+    const unsigned int physical = FullSpectrum::support_extruder_for_virtual(
+        static_cast<unsigned int>(opt.value), virtual_extruders, static_cast<unsigned int>(num_physical_extruders));
+    opt.value = physical != 0 ? int(physical) : 1;
+}
+
+PrintObjectConfig PrintObject::object_config_from_model_object(const PrintObjectConfig &default_object_config, const ModelObject &object, size_t num_extruders,
+                                                               const VirtualExtruders &virtual_extruders)
 {
     PrintObjectConfig config = default_object_config;
     {
@@ -2647,9 +2660,8 @@ PrintObjectConfig PrintObject::object_config_from_model_object(const PrintObject
         src_normalized.normalize_fdm();
         config.apply(src_normalized, true);
     }
-    // Clamp invalid extruders to the default extruder (with index 1).
-    clamp_exturder_to_default(config.support_material_extruder,           num_extruders);
-    clamp_exturder_to_default(config.support_material_interface_extruder, num_extruders);
+    resolve_support_extruder(config.support_material_extruder,           num_extruders, virtual_extruders);
+    resolve_support_extruder(config.support_material_interface_extruder, num_extruders, virtual_extruders);
     return config;
 }
 

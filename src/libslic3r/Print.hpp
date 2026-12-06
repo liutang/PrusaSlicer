@@ -419,10 +419,12 @@ private:
     // Called on main thread with stopped or paused background processing to let PrintObject release data for its milestones that were invalidated or canceled.
     void                    cleanup();
 
+    // Support set to a virtual extruder prints with a physical extruder of it (spec Q2), so pass the virtual extruders.
     static PrintObjectConfig object_config_from_model_object(
         const PrintObjectConfig& default_object_config,
         const ModelObject& object,
-        size_t num_physical_extruders
+        size_t num_physical_extruders,
+        const FullSpectrum::VirtualExtruders& virtual_extruders = {}
     );
 
 private:

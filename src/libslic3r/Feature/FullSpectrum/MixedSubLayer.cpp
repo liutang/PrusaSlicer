@@ -79,6 +79,34 @@ unsigned int sublayer_top_component(unsigned int virtual_extruder_id,
     return 0;
 }
 
+unsigned int support_extruder_for_virtual(unsigned int virtual_extruder_id,
+    const VirtualExtruders &virtual_extruders, unsigned int num_physical_extruders)
+{
+    if (virtual_extruder_id <= num_physical_extruders)
+        return 0;
+    auto valid = [num_physical_extruders](unsigned int id) { return id >= 1 && id <= num_physical_extruders; };
+    for (const VirtualExtruder &virtual_extruder : virtual_extruders) {
+        if (virtual_extruder.id != virtual_extruder_id)
+            continue;
+        if (virtual_extruder.type() == VirtualExtruder::Type::Gradient) {
+            const VirtualExtruderGradientStop *first = nullptr;
+            for (const VirtualExtruderGradientStop &stop : virtual_extruder.gradient->stops)
+                if (valid(stop.extruder_id) && (first == nullptr || stop.position < first->position))
+                    first = &stop;
+            return first ? first->extruder_id : 0;
+        }
+        if (const unsigned int top = sublayer_top_component(virtual_extruder_id, virtual_extruders, num_physical_extruders); top != 0)
+            return top;
+        // A blend left with a single usable component.
+        unsigned int highest = 0;
+        for (const VirtualExtruderComponent &component : virtual_extruder.components)
+            if (valid(component.extruder_id) && component.ratio > 0.)
+                highest = std::max(highest, component.extruder_id);
+        return highest;
+    }
+    return 0;
+}
+
 const MixedSubLayerGroup *find_mixed_sub_layer_group(const MixedSubLayerGroups &groups, unsigned int virtual_extruder_id)
 {
     for (const MixedSubLayerGroup &group : groups)

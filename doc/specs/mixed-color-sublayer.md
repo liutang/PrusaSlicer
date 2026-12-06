@@ -151,6 +151,8 @@ In `process_layer`, for each `ExtruderExtrusions` whose extruder is a component 
 - Time estimator: toolchange count rises; confirm tool change time per toolchange is applied.
 - Binary G-code (`.bgcode`) metadata: filament mm/cm3/g per extruder.
 
+All four checked in step 5, none needed a code change (section 18).
+
 ## 6. Config and project compatibility
 
 - `mixed_color_sublayer` stored in print presets and 3MF config; missing key means false.
@@ -198,7 +200,7 @@ Branching: implementation branches start from `v2.9.7-extended` at or after `74b
    Also lands here, because each change on its own would print blends wrongly: skipping the remap for layers > 0
    (5.2), keeping painted virtual ids as their own regions (Q7), and giving blend regions their top component as config
    extruder (decided, see 5.2).
-5. Downstream fixes (5.6), AT9. Also: blend support and support interface extruders print with the top component and
+5. (Done) Downstream checks (5.6), AT9, Q2, Q4. See section 18. Also: blend support and support interface extruders print with the top component and
    warn (Q2), tested with the option on and off. Variable layer height (Q4): a test with a layer height profile, and the
    thin sublayer warning checking the thinnest actual layer.
 6. Docs, README note, release notes entry.
@@ -206,9 +208,9 @@ Branching: implementation branches start from `v2.9.7-extended` at or after `74b
 ## 10. Open questions
 
 - Q1. RESOLVED: Option A, see 5.2 and section 11.
-- Q2. RESOLVED: a blend set as `support_material_extruder` or `support_material_interface_extruder` prints with the blend's top component, in both sublayer modes, with a non-blocking warning. Today `clamp_exturder_to_default` (`PrintObject::object_config_from_model_object`) silently replaces it with extruder 1 for both settings, with the feature on or off. Extruder 1 may hold no filament (PrusaSlicer assumes every configured extruder is loaded), which leaves overhangs unsupported; the top component is always loaded because the model uses it. Rejected: keep extruder 1 and warn (the failure stays possible and the warning is easy to miss); split supports into sublayers (independent support layer heights, extra tool changes for removed material, mixes soluble or breakaway interface material); refuse to slice (breaks existing projects); alternate components per layer when the option is off (extra tool changes, two rules). Model region extruders (`perimeter_extruder`, `infill_extruder`, `solid_infill_extruder`) already keep their virtual id and are not affected.
+- Q2. RESOLVED, implemented in step 5: a blend set as `support_material_extruder` or `support_material_interface_extruder` prints with the blend's top component, in both sublayer modes, with a non-blocking warning. Today `clamp_exturder_to_default` (`PrintObject::object_config_from_model_object`) silently replaces it with extruder 1 for both settings, with the feature on or off. Extruder 1 may hold no filament (PrusaSlicer assumes every configured extruder is loaded), which leaves overhangs unsupported; the top component is always loaded because the model uses it. Rejected: keep extruder 1 and warn (the failure stays possible and the warning is easy to miss); split supports into sublayers (independent support layer heights, extra tool changes for removed material, mixes soluble or breakaway interface material); refuse to slice (breaks existing projects); alternate components per layer when the option is off (extra tool changes, two rules). Model region extruders (`perimeter_extruder`, `infill_extruder`, `solid_infill_extruder`) already keep their virtual id and are not affected.
 - Q3. RESOLVED: warn only, against the printer's per-extruder `min_layer_height` (section 4).
-- Q4. RESOLVED: adaptive and variable layer height are supported. Each layer's groups are built from that layer's own height (`layer.height` in `ToolOrdering::collect_extruders`) and looked up by virtual id and height, so a thinner layer splits into proportionally thinner passes, and objects with different heights at the same print_z get separate groups. No equivalent of Bambu's "swallowed layer" mechanism (Orca main has none either). Still to do in step 5: a test with a variable layer height profile, and the thin sublayer warning (section 4) checking the thinnest actual layer instead of the object's nominal `layer_height`, since adaptive layers can be thinner.
+- Q4. RESOLVED: adaptive and variable layer height are supported. Each layer's groups are built from that layer's own height (`layer.height` in `ToolOrdering::collect_extruders`) and looked up by virtual id and height, so a thinner layer splits into proportionally thinner passes, and objects with different heights at the same print_z get separate groups. No equivalent of Bambu's "swallowed layer" mechanism (Orca main has none either). Step 5 added a test with a layer height profile and made the thin sublayer warning (section 4) check the thinnest layer above the first one (object `layer_height`, the layer height profile and height range overrides) instead of the nominal `layer_height` alone.
 - Q5. RESOLVED: always highest ID on top, same as Bambu/Orca for blends (section 3, rule 2). Their dominant-on-top case applies only to gradients, which are not split here. Confirmed on a Bambu Studio export of the hedgehog test: all four mixed filaments (2+4, 2+3, 3+4, 1+2+3) print the highest ID last, including the 50/50 ones. The visible color therefore depends on extruder numbering: putting the dominant color on the highest extruder makes it show on shallow slopes.
 - Q6. RESOLVED: no conflict found; GCodeProcessor ignores unknown comments. Tags: `;MIXED_SUBLAYER ...` and `;MIXED_SUBLAYER_END`.
 - Q7. RESOLVED: painted blends work with Option A using three small changes, see section 11.
@@ -298,7 +300,7 @@ Because every group's edges follow ascending ids, the constraint graph is always
 Cost (inherent): a layer that starts on the higher component pays an extra toolchange. Flip test: toolchange macros 13 -> 22. Per flipped layer the tools go from `T0` to `T0, T1`.
 The order inside a blend is fixed by the top-surface rule, so the cost cannot be removed by flipping the blend. The only lever is where the other extruders sit around the blend passes. Accept it in v1 and measure on real prints.
 
-Footer note: the per-extruder `filament used` numbers moved with the extra toolchanges (+52 mm E1, +58 mm E2 in the flip test) while the XY extrusion total stayed equal, so the difference is toolchange prime/retract accounting, not material. Worth confirming against the INDX toolchange macro in step 5.
+Footer note: the per-extruder `filament used` numbers moved with the extra toolchanges (+52 mm E1, +58 mm E2 in the flip test) while the XY extrusion total stayed equal, so the difference is toolchange prime/retract accounting, not material. Confirmed in step 5 (section 18): the footer counts net E, so it moves with retract and prime accounting around toolchanges.
 
 ## 14. Coverage matrix for the spikes
 
@@ -321,8 +323,8 @@ Analysis: `doc/specs/spikes/analyze_sublayer_gcode.py`. Spike binary = cumulativ
 | Spiral vase | **Not reachable**: rejected for multi-material objects | Drop from scope. |
 | Skirt / brim | Pass (earlier run): printed, no virtual id involved | None. |
 | `.bgcode` | Pass: decoded with the `prusa-sublayer-mix` codec; same 130 passes and identical XY extrusion total (1602.61 mm) as ASCII | None. |
-| Cooling buffer, time estimate, preview | **Not run** | Step 5. |
-| Physical print | **Not run** | Required before release. |
+| Cooling buffer, time estimate, preview | **Pass (step 5, section 18)**: cooling slows both passes and keeps them in place; every toolchange is counted and timed; preview checked by eye on the hedgehog | None. |
+| Physical print | **Pass (step 5, section 18)**: hedgehog on the Core One INDX | None. |
 
 ## 15. Spike results (layer 0 and ironing fixes)
 
@@ -380,4 +382,24 @@ Verified (test projects, CLI):
 
 Known limits (v1):
 - A blend region whose infill uses a physical extruder that is also one of the blend's components prints that infill at the sublayer Z in that pass (flow is right; Z is up to one sublayer low).
-- Not yet checked: cooling buffer, time estimate, preview, `.bgcode` metadata, filament usage footer (step 5); a physical print.
+- Cooling buffer, time estimate, preview, `.bgcode` metadata, the filament footer and a physical print were checked in step 5, section 18.
+
+## 18. Step 5 results (downstream checks, Q2, Q4)
+
+Code changes:
+- Q2: `support_material_extruder` and `support_material_interface_extruder` set to a virtual extruder print with `FullSpectrum::support_extruder_for_virtual` (the top component of a blend, the first stop of a gradient), in both sublayer modes, instead of extruder 1. `Print::validate` warns once per setting and mixed filament.
+- Q4: the thin sublayer warning uses the thinnest layer above the first one: the object's `layer_height`, the layer height profile and `layer_height` overrides in height ranges.
+
+Downstream checks (5.6), all without code changes:
+- Filament footer (AT9): with a plain toolchange, the footer per extruder equals the sum of the extruding moves per tool (within 0.1 mm), with the wipe tower on and off, and the total equals the same cube with the option off (within 2%). On the INDX hedgehog the footer is about 4.5% below the extruding moves, with the option on and off alike: `GCodeProcessor` counts net E per extruder, so retracts longer than their restarts around toolchanges (the INDX macro, `extra_loading_move`) are subtracted. That is stock accounting for any multi-tool print; the sublayer passes only add toolchanges.
+- Cooling buffer: with slowdown forced on every layer, both components' passes slow down, and the passes, their Z and their order are unchanged.
+- Pressure equalizer: passes and their Z unchanged; footer filament within 0.5% of the same print without it.
+- Time estimate: `; total toolchanges` equals the T commands on the layers, and each costs `filament_unload_time` + `filament_load_time` in the estimate (`GCodeProcessor` adds them per T, so the extra sublayer toolchanges are included).
+- `.bgcode`: the hedgehog sliced with the option on, as text and as binary: same toolchanges (924), filament per extruder within 0.4 mm and time within 2 s (E rounding in the binary encoding).
+- Preview: layers and passes as expected on the hedgehog (checked by eye in the GUI).
+
+Tests added (`[MixedColorSublayer]`): Q2 support with the option on and off for both settings; Q4 layer height profile (0.2 mm below 10 mm, 0.1 mm above: each pass is half its own layer, the warning fires only with the profile); AT9; cooling and pressure equalizer; toolchange count and time.
+
+Physical print: `ColorMixingTestHedgehog` on a Core One INDX (4 x PLA, 0.4 mm nozzle, 0.15 mm layers, organic supports, Optimized ordering, 924 toolchanges). Printed without failures in 7 h 26 min against an estimate of 7 h 34 min. The blends show as mixed colors rather than visible stripes, every spike prints cleanly, and the organic supports (including the small branch starts without anything below them, see below) printed and came off. Minor: a few small specks of another filament on some spike tips, from oozing around toolchanges.
+
+Organic supports in this project have about a dozen small branch starts (3-13 mm2, below Z 3.2 mm) with nothing below them. The same happens with the option off (11 vs 12), so it is PrusaSlicer's organic support generator, not this feature.

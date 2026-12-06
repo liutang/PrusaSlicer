@@ -46,6 +46,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <boost/filesystem/path.hpp>
@@ -505,9 +506,20 @@ std::string Print::validate(std::vector<std::string>* warnings) const
                                                            "Its sublayers are all sized for extruder %2%."), virtual_extruder.id, group->top_component() + 1));
                         break;
                     }
+                // The thinnest layer above the first one (not split): adaptive or variable layer height and height
+                // ranges can make layers thinner than the object's layer height (Q4).
                 double thinnest = std::numeric_limits<double>::max();
-                for (const PrintObject *object : m_objects)
+                for (const PrintObject *object : m_objects) {
                     thinnest = std::min(thinnest, object->config().layer_height.value);
+                    const double first_layer_height = m_config.first_layer_height.value;
+                    const std::vector<coordf_t> &profile = object->model_object()->layer_height_profile.get();
+                    for (size_t i = 0; i + 1 < profile.size(); i += 2)
+                        if (profile[i] > first_layer_height + EPSILON && profile[i + 1] > EPSILON)
+                            thinnest = std::min(thinnest, profile[i + 1]);
+                    for (const auto &[range, range_config] : object->model_object()->layer_config_ranges)
+                        if (range.second > first_layer_height + EPSILON && range_config.get().has("layer_height"))
+                            thinnest = std::min(thinnest, range_config.get().opt_float("layer_height"));
+                }
                 for (size_t i = 0; i < group->components.size(); ++ i) {
                     const unsigned int component = group->components[i];
                     const double       sub_layer = thinnest * group->flow_ratio(i);
@@ -518,6 +530,33 @@ std::string Print::validate(std::vector<std::string>* warnings) const
                                                       float_to_string_decimal_point(m_config.min_layer_height.get_at(component), 3)));
                         break;
                     }
+                }
+            }
+        }
+
+        // Support set to a mixed filament prints with one of its physical extruders (spec Q2), with the option on or off.
+        if (! m_virtual_extruders.empty()) {
+            const unsigned int num_physical = unsigned(m_config.nozzle_diameter.size());
+            std::set<std::pair<int, bool>> reported; // virtual id, interface
+            for (const PrintObject *object : m_objects) {
+                const PrintObjectConfig &resolved = object->config();
+                if (! resolved.support_material && resolved.support_material_enforce_layers <= 0 && resolved.raft_layers <= 0)
+                    continue;
+                // The configured values, before the virtual extruders were resolved.
+                PrintObjectConfig configured = m_default_object_config;
+                DynamicPrintConfig object_config(object->model_object()->config.get());
+                object_config.normalize_fdm();
+                configured.apply(object_config, true);
+                for (const bool interface : { false, true }) {
+                    const int id = interface ? configured.support_material_interface_extruder.value : configured.support_material_extruder.value;
+                    const int physical = interface ? resolved.support_material_interface_extruder.value : resolved.support_material_extruder.value;
+                    if (id <= int(num_physical) || ! FullSpectrum::is_virtual_extruder(unsigned(id), m_virtual_extruders) ||
+                        ! reported.emplace(id, interface).second)
+                        continue;
+                    warnings->emplace_back(format(interface ?
+                        _u8L("The support interface is set to mixed filament %1%, which support can not print. It prints with extruder %2% instead.") :
+                        _u8L("The support material is set to mixed filament %1%, which support can not print. It prints with extruder %2% instead."),
+                        id, physical));
                 }
             }
         }

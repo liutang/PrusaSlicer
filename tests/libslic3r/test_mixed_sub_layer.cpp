@@ -186,3 +186,16 @@ TEST_CASE("A layer ends with an extruder the next layer can start with", "[Mixed
         CHECK(extruders == std::vector<unsigned int>{1, 2, 3, 4});
     }
 }
+
+TEST_CASE("Support set to a virtual extruder prints with one of its physical extruders", "[MixedSubLayer]")
+{
+    const VirtualExtruders ves{blend(9, {{3, 0.25}, {1, 0.75}}), blend(10, {{2, 1.0}, {7, 1.0}})};
+    CHECK(support_extruder_for_virtual(9, ves, 4) == 3);   // the top component of a blend
+    CHECK(support_extruder_for_virtual(10, ves, 4) == 2);  // a blend left with one usable component
+    CHECK(support_extruder_for_virtual(2, ves, 4) == 0);   // a physical extruder
+    CHECK(support_extruder_for_virtual(11, ves, 4) == 0);  // unknown
+
+    VirtualExtruder gradient = blend(12, {});
+    gradient.gradient = VirtualExtruderGradient{std::nullopt, std::nullopt, {{4, 1.0}, {2, 0.0}, {3, 0.5}}};
+    CHECK(support_extruder_for_virtual(12, {gradient}, 4) == 2); // the first stop of a gradient
+}

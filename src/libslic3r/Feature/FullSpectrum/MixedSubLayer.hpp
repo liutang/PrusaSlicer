@@ -52,6 +52,12 @@ unsigned int sublayer_top_component(unsigned int virtual_extruder_id,
 const MixedSubLayerGroup *find_mixed_sub_layer_group(
     const MixedSubLayerGroups &groups, unsigned int virtual_extruder_id, double layer_height);
 
+// The physical extruder (1-based) that prints support set to a virtual extruder (spec Q2), with the option on or off:
+// the top component of a blend, the first stop of a gradient. Both print the object anyway, so they hold filament.
+// 0 if the id is not a virtual extruder or has no valid physical extruder.
+unsigned int support_extruder_for_virtual(unsigned int virtual_extruder_id,
+    const VirtualExtruders &virtual_extruders, unsigned int num_physical_extruders);
+
 // Find the group of a virtual extruder on any layer height, or nullptr. The components do not depend on the height.
 const MixedSubLayerGroup *find_mixed_sub_layer_group(const MixedSubLayerGroups &groups, unsigned int virtual_extruder_id);
 

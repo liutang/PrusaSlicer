@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <utility>
 #include <catch2/catch_approx.hpp>
 #include <string>
@@ -439,4 +440,331 @@ TEST_CASE("Mixed color sublayer ends a layer with an extruder the next one can s
     for (auto it = std::next(layers.begin()); it != layers.end(); ++it)
         for (size_t i = 1; i < it->second.passes.size(); ++i)
             CHECK(it->second.passes[i - 1].component <= it->second.passes[i].component);
+}
+
+TEST_CASE("Support set to a mixed filament prints with its top component (Q2)", "[MixedColorSublayer]")
+{
+    for (const bool sublayer : {false, true})
+        for (const char *key : {"support_material_extruder", "support_material_interface_extruder"}) {
+            INFO("mixed color sublayer " << sublayer << ", " << key << " = 3 (blend of 1 and 2)");
+            Print              print;
+            Model              model;
+            DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+            config.set_deserialize_strict({{"nozzle_diameter", "0.4, 0.4"}, {"layer_height", "0.2"}, {"first_layer_height", "0.2"},
+                                           {"mixed_color_sublayer", sublayer ? "1" : "0"}, {"wipe_tower", "0"}, {"skirts", "0"},
+                                           {"use_relative_e_distances", "1"}, {"support_material", "1"},
+                                           {"support_material_interface_layers", "2"}, {"support_material_extruder", "1"},
+                                           {"support_material_interface_extruder", "1"}});
+            config.set_deserialize_strict(key, "3");
+            ModelObject *object = model.add_object();
+            object->name        = "overhang";
+            object->add_volume(Test::mesh(Test::TestMesh::overhang));
+            object->add_instance();
+            object->config.set("extruder", 1);
+            model.virtual_extruders = {blend_75_25(3)};
+            model.center_instances_around_point({100, 100});
+            object->ensure_on_bed();
+            print.apply(model, config);
+
+            const std::vector<std::string> warnings = validate_warnings(print);
+            CHECK(std::count_if(warnings.begin(), warnings.end(), [](const std::string &w) {
+                      return w.find("is set to mixed filament 3") != std::string::npos && w.find("with extruder 2") != std::string::npos; }) == 1);
+
+            const bool interface = std::string(key) == "support_material_interface_extruder";
+            std::istringstream in(Test::gcode(print));
+            std::string        line, type;
+            unsigned int       tool = 0;
+            std::set<unsigned int> tools;
+            while (std::getline(in, line)) {
+                if (line.rfind(";TYPE:", 0) == 0)
+                    type = line.substr(6);
+                else if (line.size() >= 2 && line[0] == 'T' && std::isdigit(line[1]))
+                    tool = unsigned(std::stoul(line.substr(1)));
+                else if (line.rfind("G1 ", 0) == 0 && line.find(" E") != std::string::npos &&
+                         (line.find(" X") != std::string::npos || line.find(" Y") != std::string::npos) &&
+                         type == (interface ? "Support material interface" : "Support material"))
+                    tools.insert(tool);
+            }
+            CHECK(tools == std::set<unsigned int>{1}); // 0-based: extruder 2
+        }
+}
+
+TEST_CASE("Mixed color sublayer follows a variable layer height (Q4)", "[MixedColorSublayer]")
+{
+    // A 50/50 blend on a 20 mm cube: 0.2 mm layers below 10 mm, 0.1 mm layers above.
+    Print              print;
+    Model              model;
+    DynamicPrintConfig config;
+    config.set_deserialize_strict({{"layer_height", "0.2"}, {"first_layer_height", "0.2"}, {"mixed_color_sublayer", "1"},
+                                   {"wipe_tower", "0"}, {"min_layer_height", "0.07, 0.07"}});
+    FullSpectrum::VirtualExtruder ve;
+    ve.id         = 3;
+    ve.components = {{1, 0.5}, {2, 0.5}};
+    init_blend_print(print, model, config, {ve}, 3);
+    model.objects.front()->layer_height_profile.set({0.0, 0.2, 9.8, 0.2, 10.0, 0.1, 20.0, 0.1});
+    print.apply(model, print.full_print_config());
+
+    SECTION("the thin sublayer warning uses the thinnest layer") {
+        auto thin_warnings = [](const std::vector<std::string> &warnings) {
+            return std::count_if(warnings.begin(), warnings.end(), [](const std::string &w) {
+                return w.find("prints 0.050 mm sublayers") != std::string::npos; });
+        };
+        CHECK(thin_warnings(validate_warnings(print)) == 1);
+        // The nominal 0.2 mm layers alone give 0.1 mm sublayers, above the minimum.
+        model.objects.front()->layer_height_profile.clear();
+        print.apply(model, print.full_print_config());
+        CHECK(thin_warnings(validate_warnings(print)) == 0);
+    }
+    SECTION("every split layer splits its own height") {
+        validate_warnings(print);
+        const std::map<double, GcodeLayer> layers = read_layers(Test::gcode(print));
+        size_t thin = 0, thick = 0;
+        double previous_z = 0.;
+        for (const auto &[z, layer] : layers) {
+            const double height = z - previous_z;
+            previous_z          = z;
+            if (layer.passes.empty())
+                continue;
+            INFO("layer z " << z << ", height " << height);
+            // A pass can carry several markers (one per extrusion collection); they agree on Z and height.
+            for (const Pass &pass : layer.passes) {
+                CHECK(pass.height == Catch::Approx(height / 2.).margin(1e-3));
+                CHECK(pass.z == Catch::Approx(pass.component == 1 ? z - height / 2. : z).margin(1e-3));
+            }
+            CHECK(layer.passes.front().component == 1);
+            CHECK(layer.passes.back().component == 2);
+            (height < 0.15 ? thin : thick) += 1;
+        }
+        CHECK(thick > 10);
+        CHECK(thin > 10);
+    }
+}
+
+namespace {
+
+// Filament per tool from the footer ("; filament used [mm] = a, b") and from the extruding moves.
+std::vector<double> footer_filament_mm(const std::string &gcode)
+{
+    std::vector<double> used;
+    const std::string   key = "; filament used [mm] = ";
+    const size_t        at  = gcode.find(key);
+    if (at == std::string::npos)
+        return used;
+    std::istringstream in(gcode.substr(at + key.size(), gcode.find('\n', at) - at - key.size()));
+    for (std::string value; std::getline(in, value, ',');)
+        used.push_back(std::stod(value));
+    return used;
+}
+
+std::vector<double> extruded_mm_per_tool(const std::string &gcode, size_t num_tools)
+{
+    std::vector<double> used(num_tools, 0.);
+    std::istringstream  in(gcode);
+    int                 tool = -1;
+    for (std::string line; std::getline(in, line);) {
+        line = line.substr(0, line.find(';'));
+        const size_t start = line.find_first_not_of(' ');
+        if (start == std::string::npos)
+            continue;
+        line = line.substr(start);
+        if (line.size() >= 2 && line[0] == 'T' && std::isdigit(line[1])) {
+            tool = std::stoi(line.substr(1));
+        } else if (tool >= 0 && tool < int(num_tools) && (line.rfind("G1 ", 0) == 0 || line.rfind("G2 ", 0) == 0 || line.rfind("G3 ", 0) == 0) &&
+                   (line.find(" X") != std::string::npos || line.find(" Y") != std::string::npos)) {
+            if (const size_t e = line.find(" E"); e != std::string::npos)
+                if (const double value = std::stod(line.substr(e + 2)); value > 0.)
+                    used[tool] += value;
+        }
+    }
+    return used;
+}
+
+} // namespace
+
+TEST_CASE("Mixed color sublayer footer filament matches the extrusions (AT9)", "[MixedColorSublayer]")
+{
+    for (const bool wipe_tower : {false, true}) {
+        auto slice = [wipe_tower](bool sublayer) {
+            Print              print;
+            Model              model;
+            DynamicPrintConfig config;
+            config.set_deserialize_strict({{"layer_height", "0.2"}, {"first_layer_height", "0.2"}, {"mixed_color_sublayer", sublayer ? "1" : "0"},
+                                           {"wipe_tower", wipe_tower ? "1" : "0"}});
+            init_blend_print(print, model, config, {blend_75_25(3)}, 3);
+            validate_warnings(print);
+            return Test::gcode(print);
+        };
+        INFO("wipe tower " << wipe_tower);
+        const std::string         on     = slice(true);
+        const std::vector<double> footer = footer_filament_mm(on);
+        const std::vector<double> moves  = extruded_mm_per_tool(on, 2);
+        REQUIRE(footer.size() == 2);
+        for (size_t i = 0; i < 2; ++i) {
+            INFO("extruder " << i + 1);
+            CHECK(footer[i] == Catch::Approx(moves[i]).margin(0.05 * 2));
+        }
+        if (! wipe_tower) {
+            // The same object volume either way: splitting a layer does not add or lose filament.
+            const std::vector<double> off = footer_filament_mm(slice(false));
+            REQUIRE(off.size() == 2);
+            CHECK(footer[0] + footer[1] == Catch::Approx(off[0] + off[1]).epsilon(0.02));
+            // And the 75/25 blend shows up as roughly 3:1 per extruder.
+            CHECK(footer[0] / (footer[0] + footer[1]) == Catch::Approx(0.75).margin(0.03));
+        }
+    }
+}
+
+namespace {
+
+// A 50/50 blend cube with sublayers on, plus extra settings.
+std::string slice_blend_cube_with(const std::vector<std::pair<std::string, std::string>> &extra)
+{
+    Print              print;
+    Model              model;
+    DynamicPrintConfig config;
+    config.set_deserialize_strict({{"layer_height", "0.2"}, {"first_layer_height", "0.2"}, {"mixed_color_sublayer", "1"}, {"wipe_tower", "0"}});
+    for (const auto &[key, value] : extra)
+        config.set_deserialize_strict(key, value);
+    init_blend_print(print, model, config, {make_blend(3)}, 3);
+    validate_warnings(print);
+    return Test::gcode(print);
+}
+
+// Highest feedrate of an extruding move inside each component's passes, over the whole print.
+std::map<unsigned int, double> max_pass_feedrate(const std::string &gcode)
+{
+    std::map<unsigned int, double> out;
+    std::istringstream             in(gcode);
+    unsigned int                   component = 0;
+    double                         f         = 0.;
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind(";MIXED_SUBLAYER_END", 0) == 0) {
+            component = 0;
+            continue;
+        }
+        unsigned int virtual_id;
+        double       z, h;
+        if (std::sscanf(line.c_str(), ";MIXED_SUBLAYER virtual=%u component=%u z=%lf height=%lf", &virtual_id, &component, &z, &h) == 4)
+            continue;
+        const std::string cmd = line.substr(0, line.find(';'));
+        if (cmd.rfind("G1 ", 0) != 0)
+            continue;
+        if (const size_t at = cmd.find(" F"); at != std::string::npos)
+            f = std::stod(cmd.substr(at + 2));
+        const size_t e = cmd.find(" E");
+        if (component != 0 && e != std::string::npos && std::stod(cmd.substr(e + 2)) > 0. &&
+            (cmd.find(" X") != std::string::npos || cmd.find(" Y") != std::string::npos))
+            out[component] = std::max(out[component], f);
+    }
+    return out;
+}
+
+double footer_total(const std::string &gcode)
+{
+    double total = 0.;
+    for (double mm : footer_filament_mm(gcode))
+        total += mm;
+    return total;
+}
+
+} // namespace
+
+TEST_CASE("Mixed color sublayer passes go through cooling and the pressure equalizer", "[MixedColorSublayer]")
+{
+    const std::string                    plain        = slice_blend_cube_with({{"cooling", "0"}});
+    const std::map<double, GcodeLayer>   plain_layers = read_layers(plain);
+    const std::map<unsigned int, double> plain_f      = max_pass_feedrate(plain);
+    REQUIRE(plain_f.size() == 2);
+
+    auto same_passes = [&plain_layers](const std::string &gcode) {
+        const std::map<double, GcodeLayer> layers = read_layers(gcode);
+        REQUIRE(layers.size() == plain_layers.size());
+        for (auto it = layers.begin(), it_plain = plain_layers.begin(); it != layers.end(); ++it, ++it_plain) {
+            INFO("layer z " << it->first);
+            REQUIRE(it->second.passes.size() == it_plain->second.passes.size());
+            for (size_t i = 0; i < it->second.passes.size(); ++i) {
+                CHECK(it->second.passes[i].component == it_plain->second.passes[i].component);
+                CHECK(it->second.passes[i].z == Catch::Approx(it_plain->second.passes[i].z).margin(1e-4));
+                CHECK(it->second.passes[i].moves > 0);
+            }
+            // Extrusions stay at the passes' Z (the equalizer may split moves, so compare the heights, not the moves).
+            auto heights = [](const std::vector<double> &zs) {
+                std::set<long> out;
+                for (double z : zs)
+                    out.insert(std::lround(z * 1000.));
+                return out;
+            };
+            CHECK(heights(it->second.extrusion_z) == heights(it_plain->second.extrusion_z));
+        }
+    };
+
+    SECTION("cooling slows down both components' passes and keeps them in place") {
+        // Every layer is far below the slowdown time, so every extruder on it is slowed down.
+        const std::string cooled = slice_blend_cube_with({{"cooling", "1"}, {"slowdown_below_layer_time", "300"}, {"min_print_speed", "5"},
+                                                          {"fan_below_layer_time", "300"}});
+        same_passes(cooled);
+        const std::map<unsigned int, double> cooled_f = max_pass_feedrate(cooled);
+        REQUIRE(cooled_f.size() == 2);
+        for (const auto &[component, f] : cooled_f) {
+            INFO("component " << component);
+            CHECK(f < plain_f.at(component));
+        }
+    }
+    SECTION("the pressure equalizer keeps the passes and the filament") {
+        const std::string equalized = slice_blend_cube_with({{"cooling", "0"}, {"max_volumetric_extrusion_rate_slope_positive", "2"},
+                                                             {"max_volumetric_extrusion_rate_slope_negative", "2"}});
+        same_passes(equalized);
+        CHECK(footer_total(equalized) == Catch::Approx(footer_total(plain)).epsilon(0.005));
+    }
+}
+
+namespace {
+
+// "; estimated printing time (normal mode) = 1h 2m 3s" in seconds, or -1.
+double footer_time_s(const std::string &gcode)
+{
+    const std::string key = "; estimated printing time (normal mode) = ";
+    const size_t      at  = gcode.find(key);
+    if (at == std::string::npos)
+        return -1.;
+    std::istringstream in(gcode.substr(at + key.size(), gcode.find('\n', at) - at - key.size()));
+    double             total = 0.;
+    for (std::string part; in >> part;) {
+        const double value = std::stod(part.substr(0, part.size() - 1));
+        switch (part.back()) {
+        case 'd': total += value * 86400.; break;
+        case 'h': total += value * 3600.; break;
+        case 'm': total += value * 60.; break;
+        case 's': total += value; break;
+        }
+    }
+    return total;
+}
+
+int footer_toolchanges(const std::string &gcode)
+{
+    const std::string key = "; total toolchanges = ";
+    const size_t      at  = gcode.find(key);
+    return at == std::string::npos ? 0 : std::stoi(gcode.substr(at + key.size()));
+}
+
+} // namespace
+
+TEST_CASE("Mixed color sublayer counts and times every toolchange", "[MixedColorSublayer]")
+{
+    const std::string fast = slice_blend_cube_with({{"cooling", "0"}, {"filament_load_time", "0, 0"}, {"filament_unload_time", "0, 0"}});
+    const std::string slow = slice_blend_cube_with({{"cooling", "0"}, {"filament_load_time", "4, 4"}, {"filament_unload_time", "6, 6"}});
+
+    // The footer counts every T on the layers; the one selecting the starting tool comes before the first layer.
+    size_t t_lines = 0;
+    for (const auto &[z, layer] : read_layers(fast))
+        t_lines += layer.toolchanges.size();
+    const int toolchanges = footer_toolchanges(fast);
+    CHECK(toolchanges > 150); // two passes on each of ~100 layers
+    CHECK(size_t(toolchanges) == t_lines);
+    CHECK(footer_toolchanges(slow) == toolchanges);
+
+    // Every one of them costs its unload + load time in the estimate (the first T loads without an unload).
+    const double extra = footer_time_s(slow) - footer_time_s(fast);
+    CHECK(extra == Catch::Approx(10. * toolchanges).margin(10. + 1.));
 }
