@@ -18,6 +18,7 @@
 #include <vector>
 #include <cinttypes>
 
+#include "libslic3r/Feature/FullSpectrum/MixedSubLayer.hpp"
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/PrintConfig.hpp"
 
@@ -102,11 +103,21 @@ public:
 	// Returns a zero based extruder this eec should be printed with, according to PrintRegion config or extruder_override if overriden.
 	unsigned int extruder(const ExtrusionEntityCollection &extrusions, const PrintRegion &region) const;
 
+    // Mixed color sublayer: blends on this layer that print as one sublayer per component.
+    // Their components are in extruders; see doc/specs/mixed-color-sublayer.md.
+    FullSpectrum::MixedSubLayerGroups mixed_sub_layer_groups;
+    // The group that prints the given extrusions of a region on this layer, or nullptr when they print normally.
+    // They belong to a group when the region came from a split blend and their role uses the blend's top component.
+    // Ironing never does: it prints once, with the top component.
+    const FullSpectrum::MixedSubLayerGroup* mixed_sub_layer_group(const ExtrusionEntityCollection &extrusions, const PrintRegion &region) const;
+
     coordf_t 					print_z	= 0.;
     bool 						has_object = false;
     bool						has_support = false;
     // Zero based extruder IDs, ordered to minimize tool switches.
     std::vector<unsigned int> 	extruders;
+    // Zero based extruder loaded when this layer starts, that is the last one of the layer below, or -1 if not known.
+    int                         loaded_extruder = -1;
     // If per layer extruder switches are inserted by the G-code preview slider, this value contains the new (1 based) extruder, with which the whole object layer is being printed with.
     // If not overriden, it is set to 0.
     unsigned int 				extruder_override = 0;

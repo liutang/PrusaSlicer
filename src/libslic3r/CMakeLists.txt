@@ -97,6 +97,8 @@ set(SLIC3R_SOURCES
     FileParserError.hpp
     Feature/FuzzySkin/FuzzySkin.cpp
     Feature/FuzzySkin/FuzzySkin.hpp
+    Feature/FullSpectrum/MixedSubLayer.cpp
+    Feature/FullSpectrum/MixedSubLayer.hpp
     Feature/FullSpectrum/VirtualExtruder.cpp
     Feature/FullSpectrum/VirtualExtruder.hpp
     Fill/Fill.cpp

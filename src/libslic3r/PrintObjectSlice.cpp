@@ -24,6 +24,7 @@
 #include "admesh/stl.h"
 #include "libslic3r/Feature/Interlocking/InterlockingGenerator.hpp"
 #include "libslic3r/Feature/FullSpectrum/VirtualExtruder.hpp"
+#include "libslic3r/Feature/FullSpectrum/MixedSubLayer.hpp"
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Exception.hpp"
@@ -632,17 +633,31 @@ void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_can
             segmentation,
             print_z_per_layer,
             print_object.print()->num_physical_extruders(),
-            print_object.print()->virtual_extruders()
+            print_object.print()->virtual_extruders(),
+            print_object.print()->config().mixed_color_sublayer.value
         );
     }
 
+    // Mixed color sublayer keeps painted blends in their own slots above the first layer (see the remap above),
+    // and Print::apply created a painted region for each of them. Gather those slots too.
+    std::vector<bool> kept_blend_slot;
+    if (print_object.print()->config().mixed_color_sublayer.value)
+        for (const FullSpectrum::VirtualExtruder &virtual_extruder : print_object.print()->virtual_extruders())
+            if (FullSpectrum::sublayer_top_component(virtual_extruder.id, print_object.print()->virtual_extruders(),
+                                                     print_object.print()->num_physical_extruders()) != 0) {
+                if (kept_blend_slot.size() < virtual_extruder.id)
+                    kept_blend_slot.resize(virtual_extruder.id, false);
+                kept_blend_slot[virtual_extruder.id - 1] = true;
+            }
+
     tbb::parallel_for(
         tbb::blocked_range<size_t>(0, segmentation.size(), std::max(segmentation.size() / 128, size_t(1))),
-        [&print_object, &segmentation, throw_on_cancel](const tbb::blocked_range<size_t> &range) {
+        [&print_object, &segmentation, &kept_blend_slot, throw_on_cancel](const tbb::blocked_range<size_t> &range) {
             const auto  &layer_ranges   = print_object.shared_regions()->layer_ranges;
             double       z              = print_object.get_layer(int(range.begin()))->slice_z;
             auto         it_layer_range = layer_range_first(layer_ranges, z);
-            const size_t num_extruders = print_object.print()->config().nozzle_diameter.size();
+            const size_t num_physical  = print_object.print()->config().nozzle_diameter.size();
+            const size_t num_extruders = std::max(num_physical, kept_blend_slot.size());
 
             struct ByExtruder {
                 ExPolygons  expolygons;
@@ -666,6 +681,8 @@ void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_can
                 by_region.assign(layer.region_count(), ByRegion());
                 bool layer_split = false;
                 for (size_t extruder_id = 0; extruder_id < num_extruders; ++ extruder_id) {
+                    if (extruder_id >= num_physical && (extruder_id >= segmentation[layer_id].size() || ! kept_blend_slot[extruder_id]))
+                        continue;
                     ByExtruder &region = by_extruder[extruder_id];
                     append(region.expolygons, std::move(segmentation[layer_id][extruder_id]));
                     if (! region.expolygons.empty()) {
@@ -995,7 +1012,8 @@ void PrintObject::slice_volumes()
         FullSpectrum::remap_virtual_region_slices_to_physical(
             *this,
             m_print->num_physical_extruders(),
-            m_print->virtual_extruders()
+            m_print->virtual_extruders(),
+            m_print->config().mixed_color_sublayer.value
         );
     }
 

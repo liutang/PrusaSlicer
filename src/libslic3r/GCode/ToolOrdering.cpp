@@ -68,6 +68,17 @@ unsigned int LayerTools::solid_infill_extruder(const PrintRegion &region) const
 	return ((this->extruder_override == 0) ? region.config().solid_infill_extruder.value : this->extruder_override) - 1;
 }
 
+const FullSpectrum::MixedSubLayerGroup* LayerTools::mixed_sub_layer_group(const ExtrusionEntityCollection &extrusions, const PrintRegion &region) const
+{
+    if (this->mixed_sub_layer_groups.empty() || this->extruder_override != 0 || extrusions.role() == ExtrusionRole::Ironing)
+        return nullptr;
+    const std::optional<unsigned int> source_virtual = region.source_virtual_extruder_id();
+    if (! source_virtual)
+        return nullptr;
+    const FullSpectrum::MixedSubLayerGroup *group = FullSpectrum::find_mixed_sub_layer_group(this->mixed_sub_layer_groups, *source_virtual);
+    return group != nullptr && this->extruder(extrusions, region) == group->top_component() ? group : nullptr;
+}
+
 // Returns a zero based extruder this eec should be printed with, according to PrintRegion config or extruder_override if overriden.
 unsigned int LayerTools::extruder(const ExtrusionEntityCollection &extrusions, const PrintRegion &region) const
 {
@@ -223,6 +234,10 @@ void ToolOrdering::initialize_layers(std::vector<coordf_t> &zs)
     if (print_config.filament_soluble.get_at(lt.extruder(eec, region)))
         return false;
 
+    // Mixed color sublayer: a blend region is printed by every component in turn; purging into it would move it to one tool.
+    if (print_config.mixed_color_sublayer && region.source_virtual_extruder_id())
+        return false;
+
     if (object.config().wipe_into_objects)
         return true;
 
@@ -253,6 +268,35 @@ void ToolOrdering::collect_extruders(
         if (has_support || has_interface)
             layer_tools.has_support = true;
     }
+
+    // Mixed color sublayer: a blend region prints with all the blend's components, one sublayer each.
+    // The region is recognised by its source blend; its config extruder is the blend's top component (spec 5.2),
+    // and only the roles set to that component belong to the blend. The first layer is never split.
+    const bool         mixed_color_sublayer   = object.print()->config().mixed_color_sublayer.value;
+    const unsigned int num_physical_extruders = (unsigned int)object.print()->config().nozzle_diameter.size();
+    auto push_region_extruder = [&](LayerTools &layer_tools, const Layer &layer, const PrintRegion &region, unsigned int extruder_id) {
+        const std::optional<unsigned int> source_virtual = region.source_virtual_extruder_id();
+        if (mixed_color_sublayer && layer.id() > 0 && source_virtual
+            && extruder_id == FullSpectrum::sublayer_top_component(*source_virtual, object.print()->virtual_extruders(), num_physical_extruders)) {
+            const FullSpectrum::MixedSubLayerGroup *group =
+                FullSpectrum::find_mixed_sub_layer_group(layer_tools.mixed_sub_layer_groups, *source_virtual, layer.height);
+            if (group == nullptr)
+                for (const FullSpectrum::VirtualExtruder &virtual_extruder : object.print()->virtual_extruders())
+                    if (virtual_extruder.id == *source_virtual)
+                        if (std::optional<FullSpectrum::MixedSubLayerGroup> made =
+                                FullSpectrum::make_mixed_sub_layer_group(virtual_extruder, layer.height, num_physical_extruders)) {
+                            layer_tools.mixed_sub_layer_groups.push_back(std::move(*made));
+                            group = &layer_tools.mixed_sub_layer_groups.back();
+                            break;
+                        }
+            if (group != nullptr) {
+                for (unsigned int component : group->components)
+                    layer_tools.extruders.emplace_back(component + 1);
+                return;
+            }
+        }
+        layer_tools.extruders.emplace_back(extruder_id);
+    };
 
     // Extruder overrides are ordered by print_z.
     std::vector<std::pair<double, unsigned int>>::const_iterator it_per_layer_extruder_override = per_layer_extruder_switches.begin();
@@ -297,7 +341,12 @@ void ToolOrdering::collect_extruders(
                 }
 
                 if (something_nonoverriddable)
-               		layer_tools.extruders.emplace_back(extruder_override == 0 ? region.config().perimeter_extruder.value : extruder_override);
+                {
+                    if (extruder_override == 0)
+                        push_region_extruder(layer_tools, *layer, region, region.config().perimeter_extruder.value);
+                    else
+                        layer_tools.extruders.emplace_back(extruder_override);
+                }
 
                 layer_tools.has_object = true;
             }
@@ -325,9 +374,9 @@ void ToolOrdering::collect_extruders(
             if (something_nonoverriddable || !m_print_config_ptr) {
             	if (extruder_override == 0) {
 	                if (has_solid_infill)
-	                    layer_tools.extruders.emplace_back(region.config().solid_infill_extruder);
+	                    push_region_extruder(layer_tools, *layer, region, region.config().solid_infill_extruder);
 	                if (has_infill)
-	                    layer_tools.extruders.emplace_back(region.config().infill_extruder);
+	                    push_region_extruder(layer_tools, *layer, region, region.config().infill_extruder);
             	} else if (has_solid_infill || has_infill)
             		layer_tools.extruders.emplace_back(extruder_override);
             }
@@ -371,11 +420,13 @@ void ToolOrdering::reorder_extruders(unsigned int last_extruder_id)
         // 1 based index
         ++ last_extruder_id;
 
-    for (LayerTools &lt : m_layer_tools) {
+    for (size_t layer_idx = 0; layer_idx < m_layer_tools.size(); ++ layer_idx) {
+        LayerTools &lt = m_layer_tools[layer_idx];
         // Extruders in lt.extruders are already sorted.
 
         if (lt.extruders.empty())
             continue;
+        lt.loaded_extruder = int(last_extruder_id) - 1;
         if (lt.extruders.size() == 1 && lt.extruders.front() == 0)
             lt.extruders.front() = last_extruder_id;
         else {
@@ -414,6 +465,23 @@ void ToolOrdering::reorder_extruders(unsigned int last_extruder_id)
                 auto it = std::find(lt.extruders.begin(), lt.extruders.end(), lt.extruder_needed_for_color_changer);
                 assert(it != lt.extruders.end());
                 std::rotate(lt.extruders.begin(), it, it + 1);
+            }
+
+            // Mixed color sublayer: the components of each blend print in ascending order, highest on top.
+            FullSpectrum::enforce_mixed_component_order(lt.extruders, lt.mixed_sub_layer_groups);
+
+            // The blend order makes each layer end with a top component, which often can not start the next layer.
+            // End instead with an extruder the next layer can start with, if there is one.
+            if (layer_idx + 1 < m_layer_tools.size() &&
+                (m_print_config_ptr == nullptr || m_print_config_ptr->toolchange_ordering == ToolChangeOrderingType::Optimized)) {
+                const LayerTools &next = m_layer_tools[layer_idx + 1];
+                if (! lt.mixed_sub_layer_groups.empty() || ! next.mixed_sub_layer_groups.empty()) {
+                    // Keep the first extruder first, if it is the loaded one or it has to start the layer.
+                    const bool keep_first = lt.extruders.front() == last_extruder_id || lt.extruder_needed_for_color_changer != 0 ||
+                        (layer_idx == 0 && m_print_config_ptr && m_print_config_ptr->wipe_tower);
+                    FullSpectrum::end_with_next_layer_start(lt.extruders, lt.mixed_sub_layer_groups, next.extruders,
+                                                            next.mixed_sub_layer_groups, keep_first);
+                }
             }
         }
         last_extruder_id = lt.extruders.back();

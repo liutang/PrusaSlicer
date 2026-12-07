@@ -65,6 +65,7 @@
 #include "tcbspan/span.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/InfillAboveBridges.hpp"
+#include "Feature/FullSpectrum/MixedSubLayer.hpp"
 #include "Feature/FullSpectrum/VirtualExtruder.hpp"
 
 using Slic3r::FullSpectrum::VirtualExtruders;
@@ -2639,7 +2640,19 @@ static void clamp_exturder_to_default(
     opt.value = 1;
 }
 
-PrintObjectConfig PrintObject::object_config_from_model_object(const PrintObjectConfig &default_object_config, const ModelObject &object, size_t num_extruders)
+// Support can not be printed with a virtual extruder: it prints with a physical extruder of it (spec Q2), which holds
+// filament because it prints the object. Other invalid extruders fall back to the default extruder (with index 1).
+static void resolve_support_extruder(ConfigOptionInt &opt, const size_t num_physical_extruders, const VirtualExtruders &virtual_extruders)
+{
+    if (opt.value <= static_cast<int>(num_physical_extruders))
+        return;
+    const unsigned int physical = FullSpectrum::support_extruder_for_virtual(
+        static_cast<unsigned int>(opt.value), virtual_extruders, static_cast<unsigned int>(num_physical_extruders));
+    opt.value = physical != 0 ? int(physical) : 1;
+}
+
+PrintObjectConfig PrintObject::object_config_from_model_object(const PrintObjectConfig &default_object_config, const ModelObject &object, size_t num_extruders,
+                                                               const VirtualExtruders &virtual_extruders)
 {
     PrintObjectConfig config = default_object_config;
     {
@@ -2647,9 +2660,8 @@ PrintObjectConfig PrintObject::object_config_from_model_object(const PrintObject
         src_normalized.normalize_fdm();
         config.apply(src_normalized, true);
     }
-    // Clamp invalid extruders to the default extruder (with index 1).
-    clamp_exturder_to_default(config.support_material_extruder,           num_extruders);
-    clamp_exturder_to_default(config.support_material_interface_extruder, num_extruders);
+    resolve_support_extruder(config.support_material_extruder,           num_extruders, virtual_extruders);
+    resolve_support_extruder(config.support_material_interface_extruder, num_extruders, virtual_extruders);
     return config;
 }
 
@@ -2686,7 +2698,9 @@ PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig       
                                                   const ModelVolume             &volume,
                                                   const size_t                   num_physical_extruders,
                                                   const VirtualExtruders        &virtual_extruders = {},
-                                                  std::optional<unsigned int>   *out_source_virtual_extruder_id = nullptr)
+                                                  std::optional<unsigned int>   *out_source_virtual_extruder_id = nullptr,
+                                                  bool                           mixed_color_sublayer = false,
+                                                  std::optional<unsigned int>    parent_source_virtual_extruder_id = std::nullopt)
 {
     PrintRegionConfig config = default_or_parent_region_config;
     if (volume.is_model_part()) {
@@ -2704,7 +2718,23 @@ PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig       
     apply_to_print_region_config(config, volume.config.get());
     if (! volume.material_id().empty())
         apply_to_print_region_config(config, volume.material()->config.get());
-    const std::optional<unsigned int> source_virtual = FullSpectrum::source_virtual_extruder_in_region_config(config, virtual_extruders);
+    std::optional<unsigned int> source_virtual = FullSpectrum::source_virtual_extruder_in_region_config(config, virtual_extruders);
+    if (mixed_color_sublayer) {
+        // Mixed color sublayer (spec 5.2): a split blend's region uses the blend's top component as its config
+        // extruder, so per-extruder lookups read a real extruder; the blend is remembered in source_virtual.
+        // A modifier inside a blend region starts from the parent's config, which already holds the top component,
+        // so it inherits the parent's blend unless it sets the perimeter extruder itself.
+        auto sets_perimeter_extruder = [](const ModelConfigObject &cfg) { return cfg.has("extruder") || cfg.has("perimeter_extruder"); };
+        if (! source_virtual && parent_source_virtual_extruder_id && ! volume.is_model_part()
+            && ! sets_perimeter_extruder(volume.config)
+            && (volume.material_id().empty() || ! sets_perimeter_extruder(volume.material()->config)))
+            source_virtual = parent_source_virtual_extruder_id;
+        if (source_virtual)
+            if (const unsigned int top = FullSpectrum::sublayer_top_component(*source_virtual, virtual_extruders, (unsigned int)num_physical_extruders); top != 0)
+                for (ConfigOptionInt *opt : { &config.perimeter_extruder, &config.infill_extruder, &config.solid_infill_extruder })
+                    if (opt->value == int(*source_virtual))
+                        opt->value = int(top);
+    }
     if (out_source_virtual_extruder_id != nullptr) {
         *out_source_virtual_extruder_id = source_virtual;
     }

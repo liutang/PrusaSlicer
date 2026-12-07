@@ -33,6 +33,7 @@
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/CustomParametersHandling.hpp"
 #include "libslic3r/Feature/FullSpectrum/VirtualExtruder.hpp"
+#include "libslic3r/Feature/FullSpectrum/MixedSubLayer.hpp"
 
 using Slic3r::FullSpectrum::VirtualExtruder;
 using Slic3r::FullSpectrum::VirtualExtruders;
@@ -682,7 +683,24 @@ PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig  &defa
                                                   const ModelVolume        &volume,
                                                   size_t                    num_physical_extruders,
                                                   const VirtualExtruders      &virtual_extruders,
-                                                  std::optional<unsigned int> *out_source_virtual_extruder_id = nullptr);
+                                                  std::optional<unsigned int> *out_source_virtual_extruder_id = nullptr,
+                                                  bool                         mixed_color_sublayer = false,
+                                                  std::optional<unsigned int>  parent_source_virtual_extruder_id = std::nullopt);
+
+// Config of a painted region for a 1-based extruder id. In mixed color sublayer mode a painted split blend gets
+// its top component as config extruder and the blend as source_virtual (spec 5.2); anything else keeps the id.
+static PrintRegionConfig painted_region_config(PrintRegionConfig cfg, unsigned int extruder_id, unsigned int sublayer_top_component)
+{
+    const int value = int(sublayer_top_component != 0 ? sublayer_top_component : extruder_id);
+    cfg.perimeter_extruder.value    = value;
+    cfg.solid_infill_extruder.value = value;
+    cfg.infill_extruder.value       = value;
+    return cfg;
+}
+static std::optional<unsigned int> painted_region_source_virtual(unsigned int extruder_id, unsigned int sublayer_top_component)
+{
+    return sublayer_top_component != 0 ? std::optional<unsigned int>(extruder_id) : std::nullopt;
+}
 
 void print_region_ref_inc(PrintRegion &r) { ++ r.m_ref_cnt; }
 void print_region_ref_reset(PrintRegion &r) { r.m_ref_cnt = 0; }
@@ -696,6 +714,7 @@ bool verify_update_print_object_regions(
     const PrintRegionConfig            &default_region_config,
     unsigned int                        num_physical_extruders,
     const VirtualExtruders             &virtual_extruders,
+    bool                                mixed_color_sublayer,
     PrintObjectRegions                 &print_object_regions,
     const std::function<void(const PrintRegionConfig&, const PrintRegionConfig&, const t_config_option_keys&)> &callback_invalidate)
 {
@@ -742,8 +761,10 @@ bool verify_update_print_object_regions(
                             } else if (PrintObjectRegions::BoundingBox parent_bbox = find_modifier_volume_extents(layer_range, parent_region_id); parent_bbox.intersects(*bbox))
                                 // Such parent region does not exist. If it is needed, then we need to reslice.
                                 // Only create new region for a modifier, which actually modifies config of it's parent.
-                                if (PrintRegionConfig config = region_config_from_model_volume(parent_region.region->config(), nullptr, **it_model_volume, num_physical_extruders, virtual_extruders);
-                                    config != parent_region.region->config())
+                                if (std::optional<unsigned int> source_virtual;
+                                    region_config_from_model_volume(parent_region.region->config(), nullptr, **it_model_volume, num_physical_extruders, virtual_extruders,
+                                        &source_virtual, mixed_color_sublayer, parent_region.region->source_virtual_extruder_id()) != parent_region.region->config()
+                                    || source_virtual != parent_region.region->source_virtual_extruder_id())
                                     // This modifier newly overrides a region, which it did not before. We need to reslice.
                                     return false;
                         }
@@ -751,8 +772,10 @@ bool verify_update_print_object_regions(
                 }
                 std::optional<unsigned int> new_source_virtual;
                 PrintRegionConfig cfg = region.parent == -1 ?
-                    region_config_from_model_volume(default_region_config, layer_range.config, **it_model_volume, num_physical_extruders, virtual_extruders, &new_source_virtual) :
-                    region_config_from_model_volume(layer_range.volume_regions[region.parent].region->config(), nullptr, **it_model_volume, num_physical_extruders, virtual_extruders, &new_source_virtual);
+                    region_config_from_model_volume(default_region_config, layer_range.config, **it_model_volume, num_physical_extruders, virtual_extruders, &new_source_virtual,
+                        mixed_color_sublayer) :
+                    region_config_from_model_volume(layer_range.volume_regions[region.parent].region->config(), nullptr, **it_model_volume, num_physical_extruders, virtual_extruders, &new_source_virtual,
+                        mixed_color_sublayer, layer_range.volume_regions[region.parent].region->source_virtual_extruder_id());
                 if (new_source_virtual != region.region->source_virtual_extruder_id()) {
                     return false;
                 }
@@ -778,10 +801,11 @@ bool verify_update_print_object_regions(
     for (const PrintObjectRegions::LayerRangeRegions &layer_range : print_object_regions.layer_ranges)
         for (const PrintObjectRegions::PaintedRegion &region : layer_range.painted_regions) {
             const PrintObjectRegions::VolumeRegion &parent_region   = layer_range.volume_regions[region.parent];
-            PrintRegionConfig                       cfg             = parent_region.region->config();
-            cfg.perimeter_extruder.value    = region.extruder_id;
-            cfg.solid_infill_extruder.value = region.extruder_id;
-            cfg.infill_extruder.value       = region.extruder_id;
+            const unsigned int                      top             = mixed_color_sublayer ?
+                FullSpectrum::sublayer_top_component(region.extruder_id, virtual_extruders, num_physical_extruders) : 0;
+            PrintRegionConfig                       cfg             = painted_region_config(parent_region.region->config(), region.extruder_id, top);
+            if (painted_region_source_virtual(region.extruder_id, top) != region.region->source_virtual_extruder_id())
+                return false;
             if (cfg != region.region->config()) {
                 // Region configuration changed.
                 if (print_region_ref_cnt(*region.region) == 0) {
@@ -925,6 +949,7 @@ static PrintObjectRegions* generate_print_object_regions(
     const Transform3d                           &trafo,
     unsigned int                                 num_physical_extruders,
     const VirtualExtruders                      &virtual_extruders,
+    bool                                         mixed_color_sublayer,
     const float                                  xy_size_compensation,
     const std::vector<unsigned int>             &painting_extruders,
     const bool                                   has_painted_fuzzy_skin)
@@ -997,7 +1022,7 @@ static PrintObjectRegions* generate_print_object_regions(
                         std::optional<unsigned int> source_virtual;
                         PrintRegionConfig region_config = region_config_from_model_volume(
                             default_region_config, layer_range.config, volume,
-                            num_physical_extruders, virtual_extruders, &source_virtual);
+                            num_physical_extruders, virtual_extruders, &source_virtual, mixed_color_sublayer);
                         PrintRegion *region = get_create_region(std::move(region_config), source_virtual);
                         layer_range.volume_regions.push_back({ &volume, -1, region, bbox, nullptr });
                     } else if (volume.is_negative_volume()) {
@@ -1017,8 +1042,10 @@ static PrintObjectRegions* generate_print_object_regions(
                                     std::optional<unsigned int> source_virtual;
                                     if (PrintRegionConfig config = region_config_from_model_volume(
                                             parent_region.region->config(), nullptr, volume,
-                                            num_physical_extruders, virtual_extruders, &source_virtual);
-                                        config != parent_region.region->config()) {
+                                            num_physical_extruders, virtual_extruders, &source_virtual,
+                                            mixed_color_sublayer, parent_region.region->source_virtual_extruder_id());
+                                        config != parent_region.region->config()
+                                        || source_virtual != parent_region.region->source_virtual_extruder_id()) {
                                         added = true;
                                         PrintRegion *region = get_create_region(std::move(config), source_virtual);
                                         layer_range.volume_regions.push_back({ &volume, parent_region_id, region, bbox, nullptr });
@@ -1102,11 +1129,11 @@ static PrintObjectRegions* generate_print_object_regions(
             for (int parent_region_id = 0; parent_region_id < int(layer_range.volume_regions.size()); ++ parent_region_id)
                 if (const PrintObjectRegions::VolumeRegion &parent_region = layer_range.volume_regions[parent_region_id];
                     parent_region.model_volume->is_model_part() || parent_region.model_volume->is_modifier()) {
-                    PrintRegionConfig cfg = parent_region.region->config();
-                    cfg.perimeter_extruder.value    = painted_extruder_id;
-                    cfg.solid_infill_extruder.value = painted_extruder_id;
-                    cfg.infill_extruder.value       = painted_extruder_id;
-                    layer_range.painted_regions.push_back({ painted_extruder_id, parent_region_id, get_create_region(std::move(cfg))});
+                    const unsigned int top = mixed_color_sublayer ?
+                        FullSpectrum::sublayer_top_component(painted_extruder_id, virtual_extruders, num_physical_extruders) : 0;
+                    layer_range.painted_regions.push_back({ painted_extruder_id, parent_region_id,
+                        get_create_region(painted_region_config(parent_region.region->config(), painted_extruder_id, top),
+                                          painted_region_source_virtual(painted_extruder_id, top)) });
                 }
         // Sort the regions by parent region::print_object_region_id() and extruder_id to help the slicing algorithm when applying MM segmentation.
         std::sort(layer_range.painted_regions.begin(), layer_range.painted_regions.end(), [&layer_range](auto &l, auto &r) {
@@ -1214,6 +1241,9 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
     // Apply variables to placeholder parser. The placeholder parser is used by G-code export,
     // which should be stopped if print_diff is not empty.
     const bool virtual_extruders_differ = (virtual_extruders != m_virtual_extruders);
+    // Mixed color sublayer changes which regions blends get (spec 5.2), so the regions are rebuilt like for new virtual extruders.
+    const bool mixed_color_sublayer          = new_full_config.opt_bool("mixed_color_sublayer");
+    const bool mixed_color_sublayer_differ   = mixed_color_sublayer != m_config.mixed_color_sublayer.value;
 
     const size_t prev_num_extruders = m_config.nozzle_diameter.size();
     m_virtual_extruders             = virtual_extruders;
@@ -1414,6 +1444,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             model_object_status.print_object_regions->ref_cnt_inc();
         }
         if (solid_or_modifier_differ || model_origin_translation_differ || layer_height_ranges_differ || virtual_extruders_differ ||
+            (mixed_color_sublayer_differ && ! virtual_extruders.empty()) ||
             ! model_object.layer_height_profile.timestamp_matches(model_object_new.layer_height_profile)) {
             // The very first step (the slicing step) is invalidated. One may freely remove all associated PrintObjects.
             model_object_status.print_object_regions_status = 
@@ -1459,7 +1490,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
 			if (object_config_changed)
 				model_object.config.assign_config(model_object_new.config);
             if (! object_diff.empty() || object_config_changed || num_extruders_changed) {
-                PrintObjectConfig new_config = PrintObject::object_config_from_model_object(m_default_object_config, model_object, num_physical_extruders);
+                PrintObjectConfig new_config = PrintObject::object_config_from_model_object(m_default_object_config, model_object, num_physical_extruders, virtual_extruders);
                 for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(model_object)) {
                     t_config_option_keys diff = print_object_status.print_object->config().diff(new_config);
                     if (! diff.empty()) {
@@ -1527,10 +1558,10 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             // Generate a list of trafos and XY offsets for instances of a ModelObject
             // Producing the config for PrintObject on demand, caching it at print_object_last.
             const PrintObject *print_object_last = nullptr;
-            auto print_object_apply_config = [this, &print_object_last, model_object, num_physical_extruders](PrintObject *print_object) {
+            auto print_object_apply_config = [this, &print_object_last, model_object, num_physical_extruders, &virtual_extruders](PrintObject *print_object) {
                 print_object->config_apply(print_object_last ?
                     print_object_last->config() :
-                    PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_physical_extruders));
+                    PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_physical_extruders, virtual_extruders));
                 print_object_last = print_object;
             };
             if (old.empty()) {
@@ -1640,8 +1671,16 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             }
 
             // Expand virtual extruder IDs to their physical components.
-            // PaintedRegions will be created only for physical extruder IDs.
+            // PaintedRegions are created for physical extruder IDs, and in mixed color sublayer mode also for each
+            // painted split blend, which keeps its own region above the first layer (spec 5.2, Q7).
+            std::vector<unsigned int> sublayer_blends;
+            if (mixed_color_sublayer)
+                for (unsigned int id : painting_extruders)
+                    if (FullSpectrum::sublayer_top_component(id, virtual_extruders, num_physical_extruders) != 0)
+                        sublayer_blends.push_back(id);
             painting_extruders = expand_virtual_extruders_1based(painting_extruders, virtual_extruders);
+            append(painting_extruders, sublayer_blends);
+            sort_remove_duplicates(painting_extruders);
         }
         if (model_object_status.print_object_regions_status == ModelObjectStatus::PrintObjectRegionsStatus::Valid) {
             // Verify that the trafo for regions & volume bounding boxes thus for regions is still applicable.
@@ -1661,6 +1700,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     m_default_region_config,
                     num_physical_extruders,
                     virtual_extruders,
+                    mixed_color_sublayer,
                     *print_object_regions,
                     [it_print_object, it_print_object_end, &update_apply_status](const PrintRegionConfig &old_config, const PrintRegionConfig &new_config, const t_config_option_keys &diff_keys) {
                         for (auto it = it_print_object; it != it_print_object_end; ++it)
@@ -1687,6 +1727,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 model_object_status.print_instances.front().trafo,
                 num_physical_extruders,
                 virtual_extruders,
+                mixed_color_sublayer,
                 print_object.is_mm_painted() ? 0.f : float(print_object.config().xy_size_compensation.value),
                 painting_extruders,
                 print_object.is_fuzzy_skin_painted());

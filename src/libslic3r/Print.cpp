@@ -40,11 +40,13 @@
 #include "ArrangeHelper.hpp"
 #include "CustomParametersHandling.hpp"
 #include "Feature/FullSpectrum/VirtualExtruder.hpp"
+#include "Feature/FullSpectrum/MixedSubLayer.hpp"
 
 #include <float.h>
 
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <boost/filesystem/path.hpp>
@@ -225,6 +227,8 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             // In Spiral Vase mode, holes are closed and only the largest area contour is kept at each layer.
             // Therefore toggling the Spiral Vase on / off requires complete reslicing.
             || opt_key == "spiral_vase"
+            // Mixed color sublayer changes how blend regions are resolved while slicing.
+            || opt_key == "mixed_color_sublayer"
             || opt_key == "filament_shrinkage_compensation_xy"
             || opt_key == "filament_shrinkage_compensation_z"
             || opt_key == "prefer_clockwise_movements") {
@@ -476,6 +480,86 @@ std::string Print::validate(std::vector<std::string>* warnings) const
 
         if (!this->has_same_shrinkage_compensations())
             warnings->emplace_back("_FILAMENT_SHRINKAGE_DIFFER");
+
+        // Mixed color sublayer: settings that it does not combine well with. These are warnings, not errors.
+        if (m_config.mixed_color_sublayer && FullSpectrum::has_blend_virtual_extruder(m_virtual_extruders)) {
+            if (m_config.wipe_tower)
+                warnings->emplace_back(_u8L("Mixed color sublayer adds a toolchange for every component of a blend on every layer. "
+                                            "With the wipe tower on, expect much more purge material and a longer print."));
+            if (m_config.complete_objects)
+                warnings->emplace_back(_u8L("Mixed color sublayer with sequential printing (\"complete_objects\") is untested. "
+                                            "Check the preview before printing."));
+            if (FullSpectrum::has_gradient_virtual_extruder(m_virtual_extruders))
+                warnings->emplace_back(_u8L("Mixed color sublayer applies to blends only. "
+                                            "Gradients in this project still alternate whole layers."));
+            // Per blend: the sublayers share one set of paths, sized for the top component (spec 5.2), and each
+            // sublayer should stay printable (Q3: warn against the printer's minimum layer height).
+            const unsigned int num_physical = unsigned(m_config.nozzle_diameter.size());
+            for (const FullSpectrum::VirtualExtruder &virtual_extruder : m_virtual_extruders) {
+                const std::optional<FullSpectrum::MixedSubLayerGroup> group = FullSpectrum::make_mixed_sub_layer_group(virtual_extruder, 1., num_physical);
+                if (! group)
+                    continue;
+                const double top_nozzle = m_config.nozzle_diameter.get_at(group->top_component());
+                for (unsigned int component : group->components)
+                    if (std::abs(m_config.nozzle_diameter.get_at(component) - top_nozzle) > EPSILON) {
+                        warnings->emplace_back(format(_u8L("Mixed color sublayer: the components of mixed filament %1% have different nozzle diameters. "
+                                                           "Its sublayers are all sized for extruder %2%."), virtual_extruder.id, group->top_component() + 1));
+                        break;
+                    }
+                // The thinnest layer above the first one (not split): adaptive or variable layer height and height
+                // ranges can make layers thinner than the object's layer height (Q4).
+                double thinnest = std::numeric_limits<double>::max();
+                for (const PrintObject *object : m_objects) {
+                    thinnest = std::min(thinnest, object->config().layer_height.value);
+                    const double first_layer_height = m_config.first_layer_height.value;
+                    const std::vector<coordf_t> &profile = object->model_object()->layer_height_profile.get();
+                    for (size_t i = 0; i + 1 < profile.size(); i += 2)
+                        if (profile[i] > first_layer_height + EPSILON && profile[i + 1] > EPSILON)
+                            thinnest = std::min(thinnest, profile[i + 1]);
+                    for (const auto &[range, range_config] : object->model_object()->layer_config_ranges)
+                        if (range.second > first_layer_height + EPSILON && range_config.get().has("layer_height"))
+                            thinnest = std::min(thinnest, range_config.get().opt_float("layer_height"));
+                }
+                for (size_t i = 0; i < group->components.size(); ++ i) {
+                    const unsigned int component = group->components[i];
+                    const double       sub_layer = thinnest * group->flow_ratio(i);
+                    if (sub_layer + EPSILON < m_config.min_layer_height.get_at(component)) {
+                        warnings->emplace_back(format(_u8L("Mixed color sublayer: extruder %1% prints %2% mm sublayers of mixed filament %3%, "
+                                                           "thinner than its minimum layer height of %4% mm."),
+                                                      component + 1, float_to_string_decimal_point(sub_layer, 3), virtual_extruder.id,
+                                                      float_to_string_decimal_point(m_config.min_layer_height.get_at(component), 3)));
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Support set to a mixed filament prints with one of its physical extruders (spec Q2), with the option on or off.
+        if (! m_virtual_extruders.empty()) {
+            const unsigned int num_physical = unsigned(m_config.nozzle_diameter.size());
+            std::set<std::pair<int, bool>> reported; // virtual id, interface
+            for (const PrintObject *object : m_objects) {
+                const PrintObjectConfig &resolved = object->config();
+                if (! resolved.support_material && resolved.support_material_enforce_layers <= 0 && resolved.raft_layers <= 0)
+                    continue;
+                // The configured values, before the virtual extruders were resolved.
+                PrintObjectConfig configured = m_default_object_config;
+                DynamicPrintConfig object_config(object->model_object()->config.get());
+                object_config.normalize_fdm();
+                configured.apply(object_config, true);
+                for (const bool interface : { false, true }) {
+                    const int id = interface ? configured.support_material_interface_extruder.value : configured.support_material_extruder.value;
+                    const int physical = interface ? resolved.support_material_interface_extruder.value : resolved.support_material_extruder.value;
+                    if (id <= int(num_physical) || ! FullSpectrum::is_virtual_extruder(unsigned(id), m_virtual_extruders) ||
+                        ! reported.emplace(id, interface).second)
+                        continue;
+                    warnings->emplace_back(format(interface ?
+                        _u8L("The support interface is set to mixed filament %1%, which support can not print. It prints with extruder %2% instead.") :
+                        _u8L("The support material is set to mixed filament %1%, which support can not print. It prints with extruder %2% instead."),
+                        id, physical));
+                }
+            }
+        }
     }
 
     if (m_objects.empty())

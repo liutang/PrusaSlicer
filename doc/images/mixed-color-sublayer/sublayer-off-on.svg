@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="900" viewBox="0 0 900 900" font-family="-apple-system, Helvetica, Arial, sans-serif">
+<rect width="900" height="900" fill="#ffffff"/>
+<g transform="translate(0,215)">
+<text x="80" y="72" font-size="22" font-weight="600" fill="#222">Off</text>
+<text x="520" y="72" font-size="22" font-weight="600" fill="#222">On</text>
+<rect x="80" y="331.5" width="250" height="27" rx="13.5" fill="#E0157F"/>
+<rect x="80" y="301.5" width="250" height="27" rx="13.5" fill="#F7C21B"/>
+<rect x="80" y="271.5" width="250" height="27" rx="13.5" fill="#E0157F"/>
+<rect x="80" y="241.5" width="250" height="27" rx="13.5" fill="#F7C21B"/>
+<rect x="80" y="211.5" width="250" height="27" rx="13.5" fill="#E0157F"/>
+<rect x="80" y="181.5" width="250" height="27" rx="13.5" fill="#F7C21B"/>
+<rect x="80" y="151.5" width="250" height="27" rx="13.5" fill="#E0157F"/>
+<rect x="80" y="121.5" width="250" height="27" rx="13.5" fill="#F7C21B"/>
+<rect x="520" y="346.0" width="250" height="13.0" rx="6.5" fill="#E0157F"/>
+<rect x="520" y="331" width="250" height="13.0" rx="6.5" fill="#F7C21B"/>
+<rect x="520" y="316.0" width="250" height="13.0" rx="6.5" fill="#E0157F"/>
+<rect x="520" y="301" width="250" height="13.0" rx="6.5" fill="#F7C21B"/>
+<rect x="520" y="286.0" width="250" height="13.0" rx="6.5" fill="#E0157F"/>
+<rect x="520" y="271" width="250" height="13.0" rx="6.5" fill="#F7C21B"/>
+<rect x="520" y="256.0" width="250" height="13.0" rx="6.5" fill="#E0157F"/>
+<rect x="520" y="241" width="250" height="13.0" rx="6.5" fill="#F7C21B"/>
+<rect x="520" y="226.0" width="250" height="13.0" rx="6.5" fill="#E0157F"/>
+<rect x="520" y="211" width="250" height="13.0" rx="6.5" fill="#F7C21B"/>
+<rect x="520" y="196.0" width="250" height="13.0" rx="6.5" fill="#E0157F"/>
+<rect x="520" y="181" width="250" height="13.0" rx="6.5" fill="#F7C21B"/>
+<rect x="520" y="166.0" width="250" height="13.0" rx="6.5" fill="#E0157F"/>
+<rect x="520" y="151" width="250" height="13.0" rx="6.5" fill="#F7C21B"/>
+<rect x="520" y="136.0" width="250" height="13.0" rx="6.5" fill="#E0157F"/>
+<rect x="520" y="121" width="250" height="13.0" rx="6.5" fill="#F7C21B"/>
+<rect x="60" y="364" width="290" height="8" fill="#c9c9c9"/>
+<rect x="500" y="364" width="290" height="8" fill="#c9c9c9"/>
+<path d="M338,120 H344 V150 H338" fill="none" stroke="#555" stroke-width="1.5"/><text x="352" y="140.0" font-size="15" fill="#444">1 layer</text>
+<path d="M778,120 H784 V150 H778" fill="none" stroke="#555" stroke-width="1.5"/><text x="792" y="140.0" font-size="15" fill="#444">1 layer</text>
+<text x="80" y="406" font-size="17" fill="#333">Each layer is one color.</text>
+<text x="80" y="430" font-size="17" fill="#333">The colors show as stripes.</text>
+<text x="520" y="406" font-size="17" fill="#333">Each layer holds both colors.</text>
+<text x="520" y="430" font-size="17" fill="#333">They blend into one color.</text>
+<line x1="450.0" y1="30" x2="450.0" y2="372" stroke="#ddd" stroke-width="1.5"/>
+</g>
+</svg>

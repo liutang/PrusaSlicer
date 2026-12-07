@@ -176,6 +176,18 @@ bool
 is_virtual_extruder(unsigned int extruder_id_1based, const VirtualExtruders& virtual_extruders);
 
 /**
+ * @brief Check whether any virtual extruder is a blend (not a gradient).
+ *
+ * Mixed color sublayer splitting applies to blends only.
+ */
+bool has_blend_virtual_extruder(const VirtualExtruders& virtual_extruders);
+
+/**
+ * @brief Check whether any virtual extruder is a gradient.
+ */
+bool has_gradient_virtual_extruder(const VirtualExtruders& virtual_extruders);
+
+/**
  * @brief Detect contiguous Z ranges where layers have content.
  *
  * Scans layer_has_content for runs of true values and returns their
@@ -279,11 +291,14 @@ std::optional<unsigned int> source_virtual_extruder_in_region_config(
  * @param print_object       The print object whose layers are modified in-place.
  * @param num_physical       Number of physical extruders.
  * @param virtual_extruders  Filtered virtual extruder definitions.
+ * @param keep_sublayer_blends Mixed color sublayer mode: above the first layer, a blend that is split into
+ *                           sublayers keeps its area in its own region instead of being moved (spec 5.2).
  */
 void remap_virtual_region_slices_to_physical(
     PrintObject& print_object,
     unsigned int num_physical,
-    const VirtualExtruders& virtual_extruders
+    const VirtualExtruders& virtual_extruders,
+    bool keep_sublayer_blends = false
 );
 
 /**
@@ -298,12 +313,15 @@ void remap_virtual_region_slices_to_physical(
  * @param         print_z_per_layer   Z height of each layer.
  * @param         num_physical_extruders Number of physical extruders.
  * @param         virtual_extruders   Filtered virtual extruder definitions.
+ * @param         keep_sublayer_blends Mixed color sublayer mode: above the first layer, the slot of a blend that is
+ *                                     split into sublayers is left in place (spec 5.2).
  */
 void remap_virtual_extruders_to_physical(
     std::vector<std::vector<ExPolygons>>& segmentation,
     const std::vector<double>& print_z_per_layer,
     unsigned int num_physical_extruders,
-    const VirtualExtruders& virtual_extruders
+    const VirtualExtruders& virtual_extruders,
+    bool keep_sublayer_blends = false
 );
 
 std::string serialize_virtual_extruders_to_json(

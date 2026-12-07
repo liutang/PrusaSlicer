@@ -1018,6 +1018,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionFloat,              min_skirt_length))
     ((ConfigOptionString,             notes))
     ((ConfigOptionString,             custom_parameters_print))
+    ((ConfigOptionBool,               mixed_color_sublayer))
     ((ConfigOptionFloats,             nozzle_diameter))
     ((ConfigOptionBool,               only_retract_when_crossing_perimeters))
     ((ConfigOptionBool,               ooze_prevention))
