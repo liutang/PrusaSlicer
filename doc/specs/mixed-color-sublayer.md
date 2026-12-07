@@ -1,6 +1,6 @@
 # Spec: Mixed color sublayer
 
-Status: DRAFT (no implementation yet)
+Status: IMPLEMENTED (steps 1-6 done, test print passed; not released yet)
 Target: PrusaSlicer 2.9.7 Extended (this fork)
 References: Bambu Studio `master` (origin of the feature), OrcaSlicer `main` (port by Ian Bassi, Aug 2026)
 
@@ -35,7 +35,7 @@ Goals (v1)
 Non-goals (v1, deferred)
 - Gradient virtual extruders (Z-varying ratios, curves, per-part gradients). Bambu: ~400 of ~600 lines of `resolve_mixed_filaments`.
 - Wipe tower support for sublayers (require wipe tower off when the setting is on and the printer is multi-extruder, warn).
-- Adaptive layer height ("swallowed" layers). v1 uses the object layer height as `lh`; see open question Q4.
+- Adaptive layer height ("swallowed" layers). Later resolved: each layer is split by its own height, see Q4.
 - Spiral vase combination, sequential printing (warn and ignore the setting).
 - SLA, single-extruder multi-material (MMU) printers: setting hidden.
 
@@ -203,7 +203,10 @@ Branching: implementation branches start from `v2.9.7-extended` at or after `74b
 5. (Done) Downstream checks (5.6), AT9, Q2, Q4. See section 18. Also: blend support and support interface extruders print with the top component and
    warn (Q2), tested with the option on and off. Variable layer height (Q4): a test with a layer height profile, and the
    thin sublayer warning checking the thinnest actual layer.
-6. Docs, README note, release notes entry.
+6. (Done) Docs: release notes draft in `mixed-color-sublayer-release-notes.md`, paste-ready for the GitHub release,
+   which is where this fork documents its features. No README change: the README lists no features and links to the
+   release notes. The option's tooltip already says what the notes say. Still to add before release: a photo for the
+   notes (in `doc/images/mixed-color-sublayer/`, like the other features).
 
 ## 10. Open questions
 
